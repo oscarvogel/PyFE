@@ -21,6 +21,9 @@ exactamente lo que el archivo NO puede decir:
   ausentes.
 * **Unidad, concepto y control de stock.** Defaults razonables que el
   operador puede cambiar, y que se cambian para toda la carga.
+* **El stock mínimo por renglón.** No se pregunta: si la planilla trae la
+  columna MINIMO, cada artículo lleva el suyo; el "Stock mínimo" de arriba
+  cubre solo los renglones que vienen sin ella.
 
 Lo que NO se pregunta
 ---------------------
@@ -137,11 +140,17 @@ class ImportarArticulosView(VistaBase):
         layDatos.addRow("Concepto de facturación", self.cboConcepto)
 
         # El control de stock y el mínimo van juntos en una fila: uno sin el
-        # otro no avisa de nada (ver vistas/Articulos.py).
+        # otro no avisa de nada (ver vistas/Articulos.py). El valor es el
+        # respaldo para las filas que vienen sin columna MINIMO: si la
+        # planilla la trae, manda la de la fila (ver libs/importararticulos).
         layStock = QHBoxLayout()
         self.chkControla = CheckBox(texto="Controla stock?")
         self.chkControla.setChecked(True)
         self.spnMinimo = Spinner(decimales=2)
+        self.spnMinimo.setToolTip(
+            "Mínimo para los renglones que vienen sin columna MINIMO.\n\n"
+            "Se usa solo en los que no la traen. Si la planilla trae la "
+            "suya, manda la de la planilla.")
         layStock.addWidget(self.chkControla)
         layStock.addWidget(Etiqueta(texto="Stock mínimo"))
         layStock.addWidget(self.spnMinimo)
@@ -178,7 +187,7 @@ class ImportarArticulosView(VistaBase):
         self.grillaPrevia.enabled = True
         self.grillaPrevia.ArmaCabeceras(cabeceras=[
             "Fila", "Código", "Nombre", "Proveedor",
-            "Costo", "Ganancia %", "Precio", "Estado"])
+            "Costo", "Ganancia %", "Precio", "Mínimo", "Estado"])
         self.grillaPrevia.setEditTriggers(QTableWidget.NoEditTriggers)
         self.grillaPrevia.setSelectionBehavior(QTableWidget.SelectRows)
         cajaPrevia.setLayout(QVBoxLayout())
@@ -404,7 +413,8 @@ class ImportarArticulosView(VistaBase):
             # otro.
             if fila.estado == "error":
                 valores = [str(fila.numero), fila.codbarra, fila.nombre,
-                           fila.proveedor, "", "", "", fila.motivo or "error"]
+                           fila.proveedor, "", "", "", "",
+                           fila.motivo or "error"]
                 color = {"backgroundColor": COLOR_ERROR_FILA}
             else:
                 estado = {"nuevo": "nuevo", "actualiza": "actualiza",
@@ -417,6 +427,8 @@ class ImportarArticulosView(VistaBase):
                     _formato_importe(fila.costo),
                     "{}%".format(_formato_importe(fila.margen, 2)),
                     _formato_importe(fila.precio),
+                    _formato_importe(fila.minimo, 2)
+                    if fila.minimo is not None else "",
                     estado,
                 ]
                 color = None

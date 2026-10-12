@@ -40,6 +40,10 @@ class Cabfact(ModeloBase):
     cajero = ForeignKeyField(Cajero, backref='cajero', column_name='cajero', default=Cajeros.CAJERO_POR_DEFECTO)
     cae = CharField(max_length=20, default='')
     venccae = DateField(default='0000-00-00')
+    # El CAEA con el que se emitio/informo, o vacio. Es el vinculo entre el
+    # comprobante y la autorizacion anticipada: sin esto no se puede saber
+    # que comprobantes ya se rindieron y cuales siguen pendientes.
+    caea = CharField(max_length=20, default='')
     concepto = CharField(max_length=1, default='')
     desde = DateField(default='0000-00-00')
     hasta = DateField(default='0000-00-00')

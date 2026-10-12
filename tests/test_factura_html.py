@@ -94,9 +94,43 @@ def test_html_resuelve_todo_y_escapa():
 
     assert "$total" not in contenido
     assert "11.141,70" in contenido
-    assert "86410982615987" in contenido
     # El nombre del producto va como texto, no como tag, y el $ queda.
     assert "CABLE &lt;X&gt; $500" in contenido
+
+
+def test_el_papel_muestra_cae_y_total(tmp_path):
+    """El CAE y el total salen en el papel, no solo en el HTML.
+
+    El HTML intermedio no los trae: van dibujados a pie fijo por
+    `_dibujar_cierre`. Mirar el HTML para esto es mirar el lugar
+    equivocado: el test que lo hacia dejo pasar un papel sin CAE, que no
+    sirve como factura.
+    """
+    import re
+    import zlib
+
+    from controladores.FacturaHTML import (datos_comprobante, generar_pdf,
+                                           html_comprobante)
+
+    datos = datos_comprobante(_cabecera(), [_renglon()])
+    marca = {"primario": "#0F2A44", "secundario": "#0863C6",
+             "acento": "#F4A807", "texto_suave": "#8EA8C3",
+             "leyenda": "", "web": ""}
+    salida = str(tmp_path / "papel.pdf")
+    generar_pdf(html_comprobante(datos, marca=marca), salida,
+                datos=datos, marca=marca)
+
+    crudo = open(salida, "rb").read()
+    textos = []
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", crudo, re.S):
+        try:
+            textos.append(zlib.decompress(m.group(1)).decode("latin1"))
+        except Exception:
+            continue
+    papel = "\n".join(textos)
+
+    assert "86410982615987" in papel, "el CAE no salio en el papel"
+    assert "11.141,70" in papel, "el total no salio en el papel"
 
 
 def test_html_sin_items_no_revienta():

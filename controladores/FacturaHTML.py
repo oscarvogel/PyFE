@@ -638,19 +638,28 @@ def _dibujar_cierre(pdf, datos, marca):
     pdf.set_xy(x_cae + 4, inicio_panel + 4)
     pdf.set_font("Helvetica", "B", 7)
     pdf.set_text_color(*suave)
-    pdf.cell(74, 4, "AUTORIZACIÓN ARCA")
+    con_cae = bool(_texto(datos.get("cae", "")).strip())
+    if con_cae:
+        pdf.cell(74, 4, "AUTORIZACIÓN ARCA")
+    else:
+        # Sin CAE no hay autorizacion que mostrar: es un presupuesto, y el
+        # papel tiene que decirlo en vez de dejar el casillero en blanco.
+        pdf.cell(74, 4, "PRESUPUESTO - SIN VALIDEZ FISCAL")
     pdf.set_xy(x_cae + 4, inicio_panel + 13)
     pdf.set_font("Helvetica", "B", 10)
     pdf.set_text_color(*primario)
-    pdf.cell(76, 5, _latinizar("CAE {}".format(datos.get("cae", ""))))
+    if con_cae:
+        pdf.cell(76, 5, _latinizar("CAE {}".format(datos.get("cae", ""))))
     pdf.set_xy(x_cae + 4, inicio_panel + 21)
     pdf.set_font("Helvetica", "", 7)
     pdf.set_text_color(*tinta)
-    pdf.cell(77, 4, _latinizar("Vencimiento {}".format(datos.get("cae_vto", ""))))
+    if con_cae:
+        pdf.cell(77, 4, _latinizar("Vencimiento {}".format(datos.get("cae_vto", ""))))
     pdf.set_xy(x_cae + 4, inicio_panel + 27)
-    pdf.cell(77, 4, "Comprobante autorizado · Original")
+    if con_cae:
+        pdf.cell(77, 4, "Comprobante autorizado · Original")
     qr = datos.get("qr_ruta")
-    if qr and os.path.isfile(qr):
+    if con_cae and qr and os.path.isfile(qr):
         pdf.image(qr, x=x_cae + 85, y=inicio_panel + 5, w=20, h=20)
 
     y = inicio_panel + 4

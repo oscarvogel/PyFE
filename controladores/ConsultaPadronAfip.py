@@ -7,6 +7,7 @@ from libs import Ventanas
 from libs.Utiles import LeerIni, inicializar_y_capturar_excepciones
 from modelos.Clientes import Cliente
 from modelos.Localidades import Localidad
+from modelos.Tipodoc import Tipodoc
 from vistas.ConsultaPadronAFIP import ConsultaPadronAFIPView
 
 class ConsultaPadronAfipController(ControladorBase):
@@ -75,20 +76,43 @@ class ConsultaPadronAfipController(ControladorBase):
             Ventanas.showAlert(LeerIni("nombre_sistema"), "Error al leer informacion en la AFIP")
         else:
             cliente = Cliente()
-            cliente.nombre = padron.denominacion[:Cliente.nombre.max_length]
-            cliente.domicilio = padron.direccion[:Cliente.nombre.max_length]
+            cliente.nombre = (padron.denominacion or "")[:Cliente.nombre.max_length]
+            # Una sola vez y con el largo del domicilio, no del nombre: antes
+            # se cargaba dos veces (la segunda pisaba a la primera sin
+            # truncar, y en MySQL eso es un error 1406).
+            cliente.domicilio = (padron.direccion or "")[:Cliente.domicilio.max_length]
             try:
                 localidad = Localidad().select().where(Localidad.nombre.contains(padron.localidad)).get()
             except Localidad.DoesNotExist:
-                localidad = Localidad().get_by_id(1)
+                localidad = Localidad.get_or_none(Localidad.idlocalidad == 1)
+            if localidad is None:
+                Ventanas.showAlert(LeerIni("nombre_sistema"),
+                                   "No se encontró la localidad y no hay ninguna cargada. "
+                                   "Cargá las localidades antes de importar clientes.")
+                return padron.errores
             cliente.localidad = localidad
-            cliente.cuit = padron.cuit
-            cliente.dni = padron.dni
-            cliente.tipodocu = 80 if padron.tipo_doc == 80 else 0
-            cliente.tiporesp = 2 if padron.tipo_doc == 80 else 0
+            cliente.cuit = padron.cuit or ""
+            try:
+                cliente.dni = int(padron.dni or 0)
+            except (TypeError, ValueError):
+                cliente.dni = 0
+            # El documento es el que dice el padron, si esta en el catalogo.
+            # La condicion fiscal NO sale del documento: un CUIT puede ser
+            # RI, monotributo o exento. Con CUIT se asume RI y con DNI
+            # consumidor final, que es lo mas comun, y la pantalla ya avisa
+            # que hay que verificar los datos. Antes el DNI quedaba con
+            # tiporesp 0, que no existe en ninguna tabla.
+            try:
+                codigo_doc = int(padron.tipo_doc)
+            except (TypeError, ValueError):
+                codigo_doc = None
+            if codigo_doc is not None and Tipodoc.get_or_none(Tipodoc.codigo == codigo_doc) is not None:
+                cliente.tipodocu = codigo_doc
+            else:
+                cliente.tipodocu = 0
+            cliente.tiporesp = 2 if str(padron.tipo_doc) == "80" else 3
             cliente.formapago = 1
             cliente.percepcion = 1
-            cliente.domicilio = padron.domicilio
             cliente.save()
             if not 'cuit' in kwargs:
                 Ventanas.showAlert(LeerIni("nombre_sistema"), "Verifique si los datos cargados son los correctos")

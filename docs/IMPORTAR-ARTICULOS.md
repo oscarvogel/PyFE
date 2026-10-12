@@ -17,6 +17,7 @@ Por cada fila del Excel arma un artículo con:
 | `GANANCIA` | se convierte a **porcentaje** y se guarda en `articulos.incre1`; con eso se calcula `articulos.preciopub` |
 | `PROVEEDOR` | **se lee pero no manda**: el proveedor es el que se elige en la pantalla |
 | `IVA` | `articulos.tipoiva` — la alícuota de la fila si existe en el catálogo; el `0` y las planillas sin columna usan el que se elige en la pantalla |
+| `MINIMO` (opcional) | `articulos.stockminimo` — el mínimo de la fila; la celda vacía o la planilla sin columna usan el "Stock mínimo" de la pantalla |
 
 El precio al público es **`costo × ganancia`**, redondeado a 4 decimales porque
 `preciopub` es `DECIMAL(12,4)`.
@@ -38,6 +39,11 @@ Lo que se pregunta es exactamente lo que el archivo **no puede** decir:
 - **El IVA.** Ver abajo.
 - **Unidad, concepto de facturación y control de stock.** Defaults razonables
   que se cambian para toda la carga.
+- **El stock mínimo por renglón.** No se pregunta: sale de la columna
+  `MINIMO` si la planilla la trae (acepta `MINIMO`, `STOCK MINIMO`,
+  con o sin acento). La celda vacía es "no lo sé" y usa el "Stock mínimo"
+  de la pantalla; un mínimo negativo o con letras es error de esa fila,
+  como un costo negativo. La vista previa lo muestra antes de escribir.
 
 Lo que **no** se pregunta es el grupo: sale de la columna `GRUPO` del archivo y
 se crea solo si falta. Preguntar de qué grupo va cada producto duplicaría un

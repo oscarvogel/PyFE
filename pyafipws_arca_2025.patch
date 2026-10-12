@@ -314,3 +314,36 @@ index bb93275..6d5efa6 100644
              self.Obs = "\n".join(self.Observaciones)
              self.CAE = fedetresp["CAE"] and str(fedetresp["CAE"]) or ""
              self.EmisionTipo = "CAE"
+@@ -433,6 +433,10 @@
+                             "CbteDesde": f["cbt_desde"],
+                             "CbteHasta": f["cbt_hasta"],
+                             "CbteFch": f["fecha_cbte"],
++                            # Emision con CAEA: el numero de la autorizacion
++                            # anticipada viaja aca. Sin caea (None) se
++                            # limpia y el pedido es un CAE normal.
++                            "CAEA": f.get("caea"),
+                             "ImpTotal": f["imp_total"],
+                             "ImpTotConc": f["imp_tot_conc"],
+                             "ImpNeto": f["imp_neto"],
+@@ -566,11 +570,18 @@
+             for obs in observaciones:
+                 self.Observaciones.append("%(Code)s: %(Msg)s" % obs)
+             self.Obs = "\n".join(self.Observaciones)
++            if fedetresp.get("CAEA"):
++                # Se emitio con CAEA: ARCA devuelve el mismo numero en vez
++                # de un CAE nuevo, y no hay vencimiento de CAE (la vigencia
++                # es la del CAEA). Sin este desvio, fedetresp["CAE"] reventaba
++                # con KeyError en cada emision con CAEA.
++                self.CAE = str(fedetresp["CAEA"])
++                self.CAEA = self.CAE
++                self.EmisionTipo = "CAEA"
++            else:
+                 self.CAE = fedetresp["CAE"] and str(fedetresp["CAE"]) or ""
+                 self.EmisionTipo = "CAE"
+-                self.CAE = fedetresp["CAE"] and str(fedetresp["CAE"]) or ""
+-                self.EmisionTipo = "CAE"
+-            self.Vencimiento = fedetresp["CAEFchVto"]
++            self.Vencimiento = fedetresp.get("CAEFchVto", "") or ""
+             self.FechaCbte = fedetresp.get("CbteFch", "")  # .strftime("%Y/%m/%d")
+             self.CbteNro = fedetresp.get("CbteHasta", 0)  # 1L
+             self.PuntoVenta = fecabresp.get("PtoVta", 0)  # 4000

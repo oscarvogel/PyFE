@@ -164,7 +164,11 @@ def _carpeta_de_config():
 def LeerIni(clave=None, key=None, carpeta=''):
     analizador = argparse.ArgumentParser(description='Sistema de Facturacion Electronica.')
     analizador.add_argument("-i", "--inicio", default=None, help="Carpeta de Inicio de sistema.")
-    analizador.add_argument("-a", "--archivo", default=rutas.NOMBRE_INI, help="Archivo de Configuracion de sistema.")
+    # `-a/--archivo` es el historico; `--ini` es el atajo para
+    # `python main.py --ini sistema-patino.ini`. Van juntos al mismo
+    # destino a proposito: dos flags que dijeran cosas distintas seria
+    # dos formas de romper lo mismo.
+    analizador.add_argument("-a", "--archivo", "--ini", default=rutas.NOMBRE_INI, help="Archivo de Configuracion de sistema.")
     argumento = analizador.parse_known_args()[0]
     retorno = ''
     Config = ConfigParser()
@@ -204,7 +208,7 @@ class ErrorEscrituraConfig(OSError):
 def GrabarIni(clave=None, key=None, valor='', borrar=False):
     analizador = argparse.ArgumentParser(description='Sistema de Facturacion Electronica.')
     analizador.add_argument("-i", "--inicio", default=None, help="Carpeta de Inicio del sistema.")
-    analizador.add_argument("-a", "--archivo", default=rutas.NOMBRE_INI, help="Archivo de Configuracion de sistema.")
+    analizador.add_argument("-a", "--archivo", "--ini", default=rutas.NOMBRE_INI, help="Archivo de Configuracion de sistema.")
     argumento = analizador.parse_known_args()[0]
     archivoini = argumento.archivo
     # El -i explicito manda: hay tests y herramientas que fijan la carpeta.

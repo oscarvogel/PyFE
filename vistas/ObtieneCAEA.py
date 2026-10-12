@@ -33,7 +33,16 @@ class ObtieneCAEAView(VistaBase):
 
         layoutBotones = QHBoxLayout()
         self.btnObtener = Boton(texto="Obtener CAEA", imagen=icono('productos'), estilo='primario')
+        self.btnConsultar = Boton(texto="Consultar emitidos", imagen=icono('buscar'),
+                                  tooltip="Ver qué CAEA dio ARCA para ese período y orden, sin guardarlo")
         self.btnCerrar = BotonCerrarFormulario()
         layoutBotones.addWidget(self.btnObtener)
+        layoutBotones.addWidget(self.btnConsultar)
         layoutBotones.addWidget(self.btnCerrar)
         layoutPpal.addLayout(layoutBotones)
+
+        # El vigente guardado, a la vista: si no se ve, el numero vive solo
+        # en parametros y hay que acordarselo de memoria para rendir.
+        self.lblVigente = Etiqueta(texto="")
+        self.lblVigente.setWordWrap(True)
+        layoutPpal.addWidget(self.lblVigente)

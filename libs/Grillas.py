@@ -1,4 +1,5 @@
 # coding=utf-8
+import contextlib
 import datetime
 import decimal
 import re
@@ -251,6 +252,37 @@ class Grilla(QTableWidget):
         # unico donde hay que decidir si corresponde el cartel de vacio.
         QTableWidget.setRowCount(self, filas)
         self._actualiza_vacio()
+
+    # En carga normal va en False y AgregaItem recalcula la geometria en cada
+    # fila. Con 700 filas eso es 700 recalculos sobre una tabla que crece, y
+    # abrir el Stock tarda 10 segundos. Ver carga_en_lote().
+    _en_lote = False
+
+    @contextlib.contextmanager
+    def carga_en_lote(self):
+        """Carga muchas filas difiriendo la geometria y el repintado al final.
+
+        Sin esto, cada AgregaItem hace `resizeRowsToContents()` sobre todas
+        las filas que ya entraron: el costo es cuadratico y con 700 filas se
+        nota (9 segundos en el Stock). Aca se apaga el repintado, se
+        bloquean las senales (las celdas que entran no disparan handlers a
+        medias) y al salir se recalcula una sola vez.
+
+        Va como contextmanager y no como dos llamadas porque un `return` en
+        el medio sin restaurar el flag deja la grilla sin recalcular nunca
+        mas, y ese estado no se ve hasta que la tabla queda mal dibujada.
+        """
+        anterior = self._en_lote
+        self._en_lote = True
+        self.setUpdatesEnabled(False)
+        self.blockSignals(True)
+        try:
+            yield self
+        finally:
+            self._en_lote = anterior
+            self.blockSignals(False)
+            self.setUpdatesEnabled(True)
+            self.resizeRowsToContents()
 
     def resizeEvent(self, *args, **kwargs):
         QTableWidget.resizeEvent(self, *args, **kwargs)
@@ -713,7 +745,11 @@ class Grilla(QTableWidget):
                     # self.setItemDelegate(widgetColumna)
                     # self.setCellWidget(cantFilas - 1, col, widgetColumna)
                 col += 1
-            self.resizeRowsToContents()
+            # En lote la geometria se recalcula una vez al salir (ver
+            # carga_en_lote): hacerlo por fila es lo que tarda 9 segundos
+            # con 700 filas.
+            if not self._en_lote:
+                self.resizeRowsToContents()
             # El ancho se ajusta UNA vez, cuando entra la primera fila. Con
             # datos ya cargados tiene sentido que las columnas midan lo que
             # necesitan; recalcular en cada fila hace que la tabla "tiemble"

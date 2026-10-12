@@ -1,5 +1,5 @@
 # coding=utf-8
-"""Las tres pantallas de stock: consultar, ajustar y auditar.
+"""Las pantallas de stock: consultar, ajustar, contar y auditar.
 
 Por que tres y no una con pestanas
 ----------------------------------
@@ -7,6 +7,9 @@ Consulta, ajuste y auditoria son tres trabajos distintos y con frecuencias
 distintas: se consulta todo el tiempo, se ajusta una vez por conteo, y la
 auditoria se mira cuando algo no cierra. Meterlas en una pantalla con
 pestanas hace que la que se usa siempre compita por el lugar con las otras dos.
+El conteo es un dialogo aparte (ver ConteoStockView): contar es decir cuanto
+hay, ajustar es decir cuanto entra o sale, y mezclarlos en un formulario hace
+que el operador tenga que negar numeros de cabeza.
 
 Y el ajuste NO es un ABM
 -----------------------
@@ -92,6 +95,10 @@ class StockView(VistaBase):
         ], formatos=[
             'Entero', 'String', 'String', 'Cantidad', 'Cantidad', 'String',
         ])
+        # Solo el minimo se edita en la grilla: es el unico dato que se
+        # corrige mirando la lista (los demas salen de los movimientos).
+        # Son INDICES, no nombres: si se agrega una columna hay que correrlo.
+        self.gridDatos.columnasHabilitadas = [4]
         # Sin este cartel, la primera vez que se abre la pantalla (que es
         # siempre: ningun producto controla stock todavia) se ve una grilla en
         # blanco y parece un bug. Con el cartel se entiende al toque que hay
@@ -100,6 +107,9 @@ class StockView(VistaBase):
             "Ningún producto controla stock todavía.\n\n"
             "Tildá «Incluir sin controlar» para verlos, o usá "
             "«Marcar productos» para activarlo.")
+        # El texto por defecto, para restaurarlo cuando se vuelve de la
+        # vista de reposicion (que usa el suyo cuando no hay faltantes).
+        self.textoVacioStock = self.gridDatos.textoVacio
         self.layoutPpal.addWidget(self.gridDatos)
 
         layoutBotones = QHBoxLayout()
@@ -112,19 +122,27 @@ class StockView(VistaBase):
                                imagen=icono('check'),
                                tooltip="Marcar como controlado todo lo que "
                                        "todavia no lo esta")
+        self.btnReposicion = Boton(texto="Reposición",
+                                   imagen=icono('documento'),
+                                   tooltip="Ver qué hay que reponer, "
+                                           "del más faltante al menos")
         self.btnExcel = Boton(texto="Exportar", imagen=icono('excel'))
         self.btnCerrar = BotonCerrarFormulario()
         layoutBotones.addWidget(self.btnAjustar)
         layoutBotones.addWidget(self.btnMovimientos)
         layoutBotones.addWidget(self.btnMarcar)
+        layoutBotones.addWidget(self.btnReposicion)
         layoutBotones.addWidget(self.btnExcel)
         layoutBotones.addWidget(self.btnCerrar)
         self.layoutPpal.addLayout(layoutBotones)
 
     def Mostrar(self, filas):
         self.gridDatos.setRowCount(0)
-        for fila in filas:
-            self.gridDatos.AgregaItem(fila)
+        # En lote: con 700 productos, recalcular la geometria en cada fila
+        # tarda 9 segundos. El repintado y el resize van una vez al final.
+        with self.gridDatos.carga_en_lote():
+            for fila in filas:
+                self.gridDatos.AgregaItem(fila)
 
     def ProductoElegido(self):
         """Devuelve el id del articulo de la fila elegida, o None."""
@@ -268,8 +286,91 @@ class MovimientosStockView(VistaBase, _BuscarProducto):
 
     def Mostrar(self, filas):
         self.gridDatos.setRowCount(0)
-        for fila in filas:
-            self.gridDatos.AgregaItem(fila)
+        # En lote como en StockView: los movimientos crecen con el tiempo y
+        # esta grilla es la que mas filas va a tener.
+        with self.gridDatos.carga_en_lote():
+            for fila in filas:
+                self.gridDatos.AgregaItem(fila)
 
     def F2Producto(self, al_elegir):
         self._buscar_producto(al_elegir)
+
+
+class ConteoStockView(VistaBase, _BuscarProducto):
+    """Contar lo que hay y que el sistema ponga la diferencia.
+
+    No es el ajuste con otro nombre: aca el operador dice CUANTO HAY (el
+    contado) y la diferencia la calcula el sistema contra el esperado. En el
+    ajuste dice cuanto ENTRA O SALE y tiene que negar de cabeza. Pedir las
+    dos cosas en el mismo formulario es como salen los ajustes al reves.
+    """
+
+    def __init__(self, *args, **kwargs):
+        VistaBase.__init__(self, *args, **kwargs)
+        self.initUi()
+
+    def initUi(self):
+        self.setWindowTitle("Conteo cíclico")
+        self.declara_tamano(640, 340)
+        self.layoutPpal = QVBoxLayout(self)
+        self.layoutPpal.addWidget(EtiquetaTitulo(texto=self.windowTitle()))
+
+        # El producto va con F2 igual que en el ajuste: un combo de mil
+        # articulos no sirve para encontrar nada.
+        filaProducto = QHBoxLayout()
+        filaProducto.addWidget(Etiqueta(texto="Producto"))
+        self.txtProducto = EntradaTexto()
+        self.txtProducto.setFixedWidth(110)
+        self.txtProducto.returnPressed.connect(self.buscar_producto)
+        self.lblNombre = Etiqueta()
+        filaProducto.addWidget(self.txtProducto)
+        filaProducto.addWidget(self.lblNombre)
+        self.layoutPpal.addLayout(filaProducto)
+
+        # Se muestra y no se edita: es contra lo que se compara. Si se
+        # pudiera escribir aca, el operador ajustaria el esperado hasta que
+        # de cero y el conteo no contaria nada.
+        filaEsperado = QHBoxLayout()
+        filaEsperado.addWidget(Etiqueta(texto="Dice el sistema"))
+        self.txtEsperado = EntradaTexto(enabled=False)
+        filaEsperado.addWidget(self.txtEsperado)
+        self.layoutPpal.addLayout(filaEsperado)
+
+        filaContado = QHBoxLayout()
+        filaContado.addWidget(Etiqueta(texto="Hay (contado)"))
+        self.txtContado = EntradaTexto()
+        filaContado.addWidget(self.txtContado)
+        self.layoutPpal.addLayout(filaContado)
+
+        # La nota es opcional y no obligatoria como en el ajuste: los
+        # numeros ya los pone el sistema en la observacion, y el operador
+        # solo agrega contexto si hay algo que contar.
+        filaObs = QHBoxLayout()
+        filaObs.addWidget(Etiqueta(texto="Nota"))
+        self.txtObservacion = EntradaTexto(
+            placeholderText="Opcional: rotura, derrame, error de carga")
+        filaObs.addWidget(self.txtObservacion)
+        self.layoutPpal.addLayout(filaObs)
+
+        self.lblDiferencia = Etiqueta()
+        self.layoutPpal.addWidget(self.lblDiferencia)
+
+        layoutBotones = QHBoxLayout()
+        self.btnGrabar = Boton(texto="Grabar", imagen=icono('guardar'),
+                               autodefault=False, estilo='primario')
+        self.btnCerrar = BotonCerrarFormulario(autodefault=False)
+        layoutBotones.addWidget(self.btnGrabar)
+        layoutBotones.addWidget(self.btnCerrar)
+        self.layoutPpal.addLayout(layoutBotones)
+        self.layoutPpal.addStretch(1)
+
+    def F2Producto(self, al_elegir):
+        self._buscar_producto(al_elegir)
+
+    def buscar_producto(self, *args, **kwargs):
+        """F2 y Enter abren el buscador. Es lo unico que hace este metodo."""
+        self.F2Producto(self.ProductoElegido)
+
+    def ProductoElegido(self, idarticulo, nombre):
+        self.txtProducto.setText(str(idarticulo))
+        self.lblNombre.setText(nombre or "")

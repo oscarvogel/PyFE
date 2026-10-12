@@ -118,6 +118,56 @@ class DiagnosticoAfip:
 
         return pasos
 
+    def servidores_ok(self):
+        """True si ARCA responde al Dummy, con el detalle de los servidores.
+
+        Es el pre-vuelo de la emision: una sola llamada, sin autenticar y
+        sin pedir numero. Si esto da False, autorizar va a fallar seguro, y
+        fallar antes con "ARCA no responde" es mejor que fallar despues con
+        un error de autenticacion que manda al operador a regenerar un
+        certificado que esta bien.
+
+        No muestra nada ni manda mails: corre en el hilo de emision, donde
+        no se pueden tocar widgets. Por eso no reusa `ejecutar()`, que
+        valida configuracion y autentica (dos cosas que para un pre-vuelo
+        son lentas y ruidosas).
+
+        Devuelve (ok, detalle). Los tres servidores tienen que estar en OK:
+        con la base de datos caida el CAE no sale igual.
+        """
+        try:
+            fe = self.fe_factory()
+        except Exception as exc:
+            return False, "no se pudo preparar el cliente: {}".format(
+                self._limpiar_error(exc))
+
+        # Sin dialogo ni correo desde el hilo de trabajo. Ver
+        # libs/Utiles.py::inicializar_y_capturar_excepciones: sin esto, un
+        # ARCA caido abriria un modal desde otro hilo y mandaria un mail por
+        # cada intento de emision.
+        try:
+            fe.SilenciarError = True
+        except Exception:
+            pass
+
+        try:
+            if not self._conectar_wsfe(fe):
+                return False, self._error_fe(fe)
+            if not fe.Dummy():
+                return False, self._error_fe(fe)
+        except Exception as exc:
+            return False, self._limpiar_error(exc)
+
+        detalle = "AppServer: {} | DbServer: {} | AuthServer: {}".format(
+            getattr(fe, "AppServerStatus", ""),
+            getattr(fe, "DbServerStatus", ""),
+            getattr(fe, "AuthServerStatus", ""))
+        ok = all(getattr(fe, servidor, "") == "OK" for servidor in (
+            "AppServerStatus", "DbServerStatus", "AuthServerStatus"))
+        if not ok:
+            return False, detalle
+        return True, detalle
+
     def formatear(self, pasos):
         lineas = []
         for paso in pasos:

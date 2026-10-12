@@ -10,6 +10,8 @@
 # for more details.
 
 #consultar datos del padron de la afip online
+import os
+
 from controladores.FE import FEv1
 from libs.Utiles import LeerIni, inicializar_y_capturar_excepciones, AbrirArchivo
 from libs.instalacion import cuit_emisor
@@ -48,10 +50,16 @@ class PadronAfip(WSSrPadronA5):
 
     @inicializar_y_capturar_excepciones
     def DescargarConstancia(self, cuit='', filename='', *args, **kwargs):
+        # Se baja DONDE se abre: antes se descargaba en `tmp/` relativo y se
+        # abria en `iniciosistema + tmp/`, que con datos en otra carpeta es
+        # otro lugar y el visor no encontraba nada.
+        destino = LeerIni("iniciosistema") + filename
+        carpeta = os.path.dirname(destino)
+        if carpeta and not os.path.isdir(carpeta):
+            os.makedirs(carpeta, exist_ok=True)
         padron = PadronAFIP()
         if LeerIni(clave='homo') == 'S':
             padron.Conectar()
-        ok = padron.DescargarConstancia(cuit, filename)
-        filename = LeerIni("iniciosistema") + filename
-        AbrirArchivo(filename)
+        ok = padron.DescargarConstancia(cuit, destino)
+        AbrirArchivo(destino)
 

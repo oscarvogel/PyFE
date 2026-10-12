@@ -49,6 +49,16 @@ class Articulo(ModeloBase):
     controlastock = BitBooleanField(default=False)
     stockminimo = DecimalField(max_digits=12, decimal_places=4, default=0)
 
+    # -- Foto ----------------------------------------------------------------
+    # La RUTA de la foto, relativa a la carpeta de datos (ver
+    # libs/imagenes_articulos.py), no el archivo. Guardar el blob en la base
+    # la infla con cada foto y en MySQL eso se paga en cada backup; una ruta
+    # es un VARCHAR que se respalda con todo lo demas.
+    #
+    # Vacio es "sin foto" y no NULL: las pantallas comparan contra '' y un
+    # NULL obligaria a cada una a contemplar los dos casos.
+    imagen = CharField(max_length=200, default='')
+
     class Meta:
         table_name = 'articulos'
 

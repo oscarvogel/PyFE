@@ -12,6 +12,28 @@ FORMA_PAGO = {
     'Cta Cte':2
 }
 
+# Notas de credito y de debito, por codigo de ARCA. Son las unicas que
+# llevan comprobante asociado: una factura comun con fila en `cpbterel`
+# es un dato falso que despues aparece donde no tiene que estar.
+NOTAS_CREDITO = (3, 8, 13)
+NOTAS_DEBITO = (2, 7, 12)
+COMPROBANTES_CON_ASOCIADO = NOTAS_CREDITO + NOTAS_DEBITO
+
+
+def lleva_asociado(codigo):
+    """True si el comprobante es NC/ND y necesita comprobante asociado.
+
+    Se decide por CODIGO y no por el texto del combo: `str.find('credito')`
+    devuelve -1 (truthy) cuando no encuentra, asi que preguntar por texto
+    daba True para las facturas comunes y les guardaba asociado igual. Y
+    '0' (falsy) solo si 'credito' estuviera en la posicion 0, que no pasa
+    nunca. Con codigo no hay ambiguedad.
+    """
+    try:
+        return int(codigo) in COMPROBANTES_CON_ASOCIADO
+    except (TypeError, ValueError):
+        return False
+
 class TipoComprobante(ModeloBase):
     codigo = IntegerField(primary_key=True, column_name='codigo')
     nombre = CharField(max_length=30)

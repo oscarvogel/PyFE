@@ -126,6 +126,7 @@ distingue de un ajuste de a diario.
 |---|---|
 | **Stock** | Cuánto hay de cada cosa, qué está faltando, y exportar |
 | **Ajustes de stock** | Conteo y correcciones (no es un ABM: un movimiento no se edita) |
+| **Conteo cíclico** | Cuánto hay contra cuánto dice (escribe la diferencia) |
 | **Movimientos de stock** | De dónde sale cada número, con el número de comprobante |
 | **Productos** | `Controla stock?` y `Stock minimo` |
 
@@ -436,6 +437,14 @@ como si fueran datos y quedaban a la vista como una franja de números.
 `tests/test_pantallas_del_menu.py` abre las 40 pantallas del menú y dice
 cuál se cae.
 
+### Cargar 700 filas sin esperar 10 segundos
+
+`Grilla.AgregaItem` hacia `resizeRowsToContents()` en cada fila: con 707
+articulos, abrir el Stock tardaba 9,7 segundos (la consulta son 0,02 s).
+`Grilla.carga_en_lote()` difiere geometria y repintado al final y deja la
+apertura en 0,1 s. Lo usan los dos `Mostrar` de `vistas/Stock.py`; las demas
+pantallas con muchas filas pueden usarlo igual.
+
 ---
 
 Tres, en este orden. Los dos primeros los encontró el operador con las
@@ -503,8 +512,6 @@ lista escrita a mano.
 
 - **Un solo depósito.** No hay modelo de depósito; el stock es global. Si
   hacen falta dos locales, es otra decisión y otra tabla.
-- **Conteos cíclicos.** Hoy el inventario inicial se carga una vez. No hay
- ni diferencia ni diferencia entre lo contado y lo esperado.
 - **Costo promedio ponderado.** El costo está congelado en el renglón
   (`detfact.costo` y `articulos.costo`) y no hay valuación de inventario.
 - **Histórico anterior al arranque.** Las 283 facturas que ya estaban en la
@@ -676,8 +683,11 @@ Esto es lo que se decidio **no** hacer todavia, y por que:
 
 - **Un solo deposito.** No hay modelo de deposito; el stock es global. Si
   hacen falta dos locales, es otra decision y otra tabla.
-- **Conteos ciclicos.** Hoy el inventario inicial se carga una vez. No hay
-  diferencia entre lo contado y lo esperado.
+- **Conteos ciclicos.** `Stock -> Conteo ciclico` (entrada propia del menu
+  y dialogo `ConteoStockView`): el operador dice cuanto HAY y el sistema
+  escribe la diferencia contra el esperado, con los dos numeros en la
+  observacion. Si da cero no escribe nada. Ver `diferencia_conteo()` y
+  `ConteoStockController` en `controladores/Stock.py`.
 - **Costo promedio ponderado.** El costo esta congelado en el renglon
   (`detfact.costo` y `articulos.costo`) y no hay valuacion de inventario.
 - **Historico anterior al arranque.** Las 283 facturas que ya estaban en la
@@ -686,14 +696,20 @@ Esto es lo que se decidio **no** hacer todavia, y por que:
 - **Carga masiva del inventario inicial.** Hoy son 300 productos = 300
   dialogos, cada uno con su motivo obligatorio. Hay exportacion a Excel pero no
   importacion. Es la mayor friccion del arranque.
-- **Lista de reposicion.** `libs/stock.faltantes()` ya calcula que falta, con
-  el faltante y ordenado de mas a menos, y **ninguna pantalla la usa**. Esta
-  escrito y testeado, y lo que falta es una pantalla que la llame.
-- **Editar `stockminimo` desde la grilla de Stock.** Hoy hay que entrar al ABM
-  de Productos de a uno.
+- **Lista de reposicion.** `Stock → Reposición` (entrada propia del menu,
+  la encuentra el buscador; adentro de Stock es el boton `Reposición`)
+  muestra `libs/stock.faltantes()` en la grilla, del más faltante al menos,
+  y `Exportar` con esa vista genera `reposicion.xlsx` con la columna `Faltan`.
+  Ver `filas_reposicion()`, `ReposicionController` y `onClickExcelReposicion()`
+  en `controladores/Stock.py`. Sin faltantes no hay modal: la grilla queda
+  vacia con su mensaje, para que la entrada del menu abra siempre.
+- **Editar `stockminimo` desde la grilla de Stock.** La columna Minimo se
+  edita directo: con texto roto o negativo la celda vuelve a lo que dice la
+  base y avisa, y el Estado se recalcula en el acto. Ver `onMinimoEditado()`
+  en `controladores/Stock.py`.
 
-`faltantes()` es el pendiente mas barato de todos: la logica esta, los tests
-estan, y lo unico que falta es un boton.
+`faltantes()` era el pendiente mas barato de todos: la logica estaba, los tests
+estaban, y lo unico que faltaba era un boton. Ya tiene: `Reposición`.
 ---
 
 ## El piso de tamaño se comía a los diálogos
@@ -843,11 +859,11 @@ probado: no es una regla de palabra.
 
 ### Un detalle que aparecio mirando
 
-En la pantalla de Movimientos, las compras muestran **"Compra 3"** —el id de la
+En la pantalla de Movimientos, las compras mostraban **"Compra 3"** —el id de la
 fila— mientras que las ventas muestran el numero del comprobante ("Factura
-0001-00000045"). No es el seed: es `controladores/Stock.py`, que para las ventas
-consulta el numero y para las compras imprime el id. Un numero interno no le
-sirve a nadie para pedir un comprobante.
+0001-00000045"). Era `controladores/Stock.py::_comprobante_de`, que para las
+ventas consultaba el numero y para las compras imprimia el id. Ahora consulta
+`pcabecera.numero` y solo usa el id si el comprobante se borro.
 
 
 ### --rehacer no era idempotente, y --revisar no lo delataba

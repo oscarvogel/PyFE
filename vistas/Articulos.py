@@ -1,14 +1,26 @@
 # coding=utf-8
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QPixmap
+from PyQt5.QtWidgets import QHBoxLayout, QLabel
+
+from libs import imagenes_articulos as fotos
+from libs import Ventanas
+from libs.Botones import Boton
 from libs.Checkbox import CheckBox
 from libs.ComboBox import ComboConceptoFacturacion
 from libs.Etiquetas import Etiqueta
 from libs.Spinner import Spinner
-from libs.Utiles import inicializar_y_capturar_excepciones
+from libs.Utiles import (icono, inicializar_y_capturar_excepciones,
+                         openFileNameDialog)
 from libs.ganancia import margen_activo, precio_desde_incre1
 from modelos import Unidades, Grupos, Proveedores, Tipoiva
 from modelos.Articulos import Articulo
 from modelos.Tipoiva import ComboIVA
 from vistas.ABM import ABM
+
+# La foto en el ABM, en px. Mas grande no muestra mas: la foto real de 800
+# px esta en disco y esta es solo la vista previa del formulario.
+TAMANO_FOTO_ABM = 160
 
 
 class ArticulosView(ABM):
@@ -78,6 +90,30 @@ class ArticulosView(ABM):
         self.controles['costo'].valueChanged.connect(self.RecalculaPrecio)
         self.controles['incre1'].valueChanged.connect(self.RecalculaPrecio)
 
+        # La foto no es un ArmaEntrada: no es un campo de texto del modelo y
+        # CargaDatos no tiene que tocarla. Va como fila propia al final.
+        self._foto_pendiente = None
+        self._foto_quitada = False
+        filaFoto = QHBoxLayout()
+        filaFoto.addWidget(Etiqueta(texto="Foto"))
+        self.lblFoto = QLabel()
+        self.lblFoto.setFixedSize(TAMANO_FOTO_ABM, TAMANO_FOTO_ABM)
+        self.lblFoto.setAlignment(Qt.AlignCenter)
+        self.lblFoto.setStyleSheet(
+            "border: 1px solid #8A97A4; color: #8A97A4;")
+        filaFoto.addWidget(self.lblFoto)
+        self.btnFotoCargar = Boton(texto="Cargar foto",
+                                   imagen=icono('carpeta'))
+        self.btnFotoCargar.clicked.connect(self.elegir_foto)
+        filaFoto.addWidget(self.btnFotoCargar)
+        self.btnFotoQuitar = Boton(texto="Quitar",
+                                   imagen=icono('borrar'))
+        self.btnFotoQuitar.clicked.connect(self.quitar_foto)
+        filaFoto.addWidget(self.btnFotoQuitar)
+        filaFoto.addStretch(1)
+        self.verticalLayoutDatos.addLayout(filaFoto)
+        self.mostrar_foto(None)
+
     def RecalculaPrecio(self, *args, **kwargs):
         """El precio sale del costo mientras haya ganancia cargada.
 
@@ -104,6 +140,18 @@ class ArticulosView(ABM):
         # margen. Si no, el operador ve un precio guardado que no sale de la
         # cuenta que tiene escrita al lado, en solo lectura.
         self.RecalculaPrecio()
+        # Y la foto es la guardada, no la que quedo de otro articulo: el
+        # label se reusa entre ediciones y sin esto muestra la anterior.
+        self._foto_pendiente = None
+        self._foto_quitada = False
+        try:
+            idarticulo = int(self.controles['idarticulo'].text())
+        except (TypeError, ValueError):
+            idarticulo = None
+        articulo = Articulo.get_or_none(
+            Articulo.idarticulo == idarticulo) if idarticulo else None
+        self.mostrar_foto(
+            fotos.ruta_de(articulo) if articulo is not None else None)
 
     @inicializar_y_capturar_excepciones
     def PostAgrega(self):
@@ -112,6 +160,60 @@ class ArticulosView(ABM):
         # ganancia, y con valor 0. El operador no podria cargarlo. Con incre1
         # en cero, RecalculaPrecio lo vuelve a habilitar.
         self.RecalculaPrecio()
+        self._foto_pendiente = None
+        self._foto_quitada = False
+        self.mostrar_foto(None)
+
+    def mostrar_foto(self, ruta):
+        """La foto en el label, o el cartel de sin foto."""
+        if ruta:
+            retrato = QPixmap(ruta).scaled(
+                TAMANO_FOTO_ABM, TAMANO_FOTO_ABM,
+                Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.lblFoto.setPixmap(retrato)
+            self.lblFoto.setText("")
+        else:
+            self.lblFoto.setPixmap(QPixmap())
+            self.lblFoto.setText("Sin foto")
+
+    @inicializar_y_capturar_excepciones
+    def elegir_foto(self, *args, **kwargs):
+        archivo = openFileNameDialog(
+            self, files="Imágenes (*.jpg *.jpeg *.png *.bmp *.webp)",
+            title="Foto del producto")
+        if not archivo:
+            return
+        # Se muestra ya, pero se COPIA al guardar: el id del articulo nuevo
+        # no existe hasta que se graba, y el nombre del archivo es el id.
+        self._foto_pendiente = archivo
+        self._foto_quitada = False
+        self.mostrar_foto(archivo)
+
+    @inicializar_y_capturar_excepciones
+    def quitar_foto(self, *args, **kwargs):
+        self._foto_pendiente = None
+        self._foto_quitada = True
+        self.mostrar_foto(None)
+
+    @inicializar_y_capturar_excepciones
+    def Borrar(self, *args, **kwargs):
+        # La foto no esta en la base sino en disco: si no se borra aca queda
+        # huerfana para siempre, ocupando lugar con el nombre de un producto
+        # que ya no existe.
+        idarticulo = None
+        try:
+            if self.tableView.currentRow() != -1 and self.campoClave:
+                idarticulo = self.tableView.ObtenerItem(
+                    fila=self.tableView.currentRow(),
+                    col=self.campoClave.column_name.capitalize())
+        except Exception:
+            idarticulo = None
+        ABM.Borrar(self, *args, **kwargs)
+        if idarticulo:
+            try:
+                fotos.quitar(int(idarticulo))
+            except (TypeError, ValueError):
+                pass
 
     @inicializar_y_capturar_excepciones
     def btnAceptarClicked(self, *args, **kwargs):
@@ -149,4 +251,24 @@ class ArticulosView(ABM):
         articulo.controlastock = self.controles['controlastock'].text()
         articulo.stockminimo = self.controles['stockminimo'].value()
         articulo.save()
+        # La foto se copia ACA y no al elegirla: el nombre del archivo es el
+        # id, y en un alta el id no existe hasta que se graba. Si falla la
+        # copia, el articulo queda guardado igual y se avisa solo la foto:
+        # perder el producto por una imagen rota seria peor.
+        try:
+            if self._foto_quitada:
+                fotos.quitar(articulo.idarticulo)
+                articulo.imagen = ''
+                articulo.save()
+            elif self._foto_pendiente:
+                articulo.imagen = fotos.guardar(articulo.idarticulo,
+                                                self._foto_pendiente)
+                articulo.save()
+        except Exception as error:
+            Ventanas.showAlert(
+                "Foto del producto",
+                "El producto se guardó pero la foto no entró: {}".format(
+                    error))
+        self._foto_pendiente = None
+        self._foto_quitada = False
         ABM.btnAceptarClicked(self)

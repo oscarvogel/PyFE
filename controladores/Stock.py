@@ -11,13 +11,16 @@ from PyQt5.QtWidgets import QApplication
 
 from controladores.ControladorBase import ControladorBase
 from libs import Ventanas, stock
+from libs.Grillas import _a_numero_texto
 from libs.Utiles import (AbrirArchivo, GuardarArchivo, LeerIni,
                          inicializar_y_capturar_excepciones)
 from modelos.Articulos import Articulo
+from modelos.CabFacProv import CabFactProv
 from modelos.Cabfact import Cabfact
 from modelos.MovStock import MovStock
 from modelos.Remitos import Remito
-from vistas.Stock import AjustesStockView, MovimientosStockView, StockView
+from vistas.Stock import (AjustesStockView, ConteoStockView,
+                            MovimientosStockView, StockView)
 
 
 # Que dice la columna 'Estado'. Sin esto habria que leer el numero y compararlo
@@ -31,6 +34,91 @@ SIN_CONTROLAR = "Sin controlar"
 
 COLUMNAS_EXCEL = ("Codigo", "Producto", "Unidad", "Stock", "Minimo", "Estado")
 ANCHOS_EXCEL = (10, 32, 10, 14, 12, 14)
+
+# Las de la lista de reposicion: igual que el Excel de stock pero con
+# "Faltan" en vez de "Estado". "Falta" no dice cuanto pedir; "faltan 115"
+# si.
+COLUMNAS_REPOSICION = ("Codigo", "Producto", "Unidad", "Stock", "Minimo",
+                       "Faltan")
+ANCHOS_REPOSICION = (10, 32, 10, 14, 12, 14)
+
+
+def filas_reposicion():
+    """Lo que hay que reponer, del mas faltante al menos, para la grilla.
+
+    Es `stock.faltantes()` en formato de fila de 6 columnas, con el Estado
+    que muestra la pantalla. Va en funcion y no adentro del controlador
+    para poder probarla sin Qt: la grilla y el Excel usan la misma.
+    """
+    filas = []
+    for f in stock.faltantes():
+        a = f["articulo"]
+        filas.append([a.idarticulo, a.nombre, a.unidad_id,
+                      str(f["stock"]), str(f["minimo"]),
+                      estado_de(a, f["stock"])])
+    return filas
+
+
+def texto_vacio_reposicion():
+    """Por que la reposicion no muestra nada, en palabras del operador.
+
+    "No hay faltantes" son tres situaciones distintas y el cartel unico no
+    decia cual: nadie controla stock, nadie tiene minimo cargado, o esta
+    todo bien. Sin esto, con 700 productos controlados y ningun minimo, la
+    pantalla sale vacia y parece rota cuando lo que falta es cargar minimos.
+    """
+    controlados = Articulo.select().where(
+        Articulo.controlastock == True).count()  # noqa: E712
+    if not controlados:
+        return ("Ningún producto controla stock todavía.\n\n"
+                "Usá «Marcar productos» para activarlo.")
+    con_minimo = Articulo.select().where(
+        (Articulo.controlastock == True)  # noqa: E712
+        & (Articulo.stockminimo > 0)).count()
+    if not con_minimo:
+        return ("Ningún producto tiene stock mínimo cargado.\n\n"
+                "La reposición se calcula contra el mínimo: "
+                "cargalo en Productos, de a uno o con Importar.")
+    return ("No hay productos por debajo del mínimo.\n\n"
+            "Todo lo controlado está en stock.")
+
+
+def diferencia_conteo(esperado, contado):
+    """Lo que hay que ajustar: contado menos esperado, con signo.
+
+    Va en funcion y no adentro del controlador para poder probarla sin Qt.
+    Positiva sobra (entra), negativa falta (sale): el mismo signo con el que
+    se guarda el movimiento, asi el que graba no tiene que negar nada.
+    """
+    from decimal import Decimal
+    return Decimal(str(contado)) - Decimal(str(esperado))
+
+
+def texto_diferencia(diferencia):
+    """La diferencia en palabras del operador, para la vista previa."""
+    from decimal import Decimal
+    diferencia = Decimal(str(diferencia or 0))
+    if diferencia == 0:
+        return "Sin diferencia: lo contado es lo que dice el sistema."
+    if diferencia > 0:
+        return "Sobran {}: el stock va a subir.".format(diferencia)
+    return "Faltan {}: el stock va a bajar.".format(abs(diferencia))
+
+
+def observacion_conteo(esperado, contado, nota=""):
+    """Lo que queda escrito en el movimiento del conteo.
+
+    Sin los dos numeros, el movimiento dice "ajuste" y el siguiente que vea
+    el faltante no tiene por donde empezar: es la misma regla que la
+    observacion obligatoria del ajuste manual, pero aca los numeros los pone
+    el sistema y el operador solo agrega contexto.
+    """
+    from datetime import date
+    texto = "Conteo {}: esperado {}, contado {}".format(
+        date.today().strftime("%d/%m/%Y"), esperado, contado)
+    if (nota or "").strip():
+        texto += " - {}".format((nota or "").strip())
+    return texto
 
 
 def estado_de(articulo, cantidad):
@@ -63,6 +151,10 @@ def _comprobante_de(movimiento):
         if remito:
             return "Remito {}".format(remito.numero)
     if movimiento.idpcabecera_id:
+        compra = CabFactProv.get_or_none(
+            CabFactProv.idpcabfact == movimiento.idpcabecera_id)
+        if compra and compra.numero:
+            return "Compra {}".format(compra.numero)
         return "Compra {}".format(movimiento.idpcabecera_id)
     return ""
 
@@ -71,6 +163,10 @@ class StockController(ControladorBase):
 
     def __init__(self):
         super(StockController, self).__init__()
+        self._viendo_reposicion = False
+        # Candado de la edicion del minimo (ver onMinimoEditado): sin esto,
+        # restaurar o recargar la grilla desde el handler lo vuelve a llamar.
+        self._editando_minimo = False
         self.view = StockView()
         self.conectarWidgets()
         self.CargaStock()
@@ -80,16 +176,24 @@ class StockController(ControladorBase):
         self.view.btnAjustar.clicked.connect(self.Ajustar)
         self.view.btnMovimientos.clicked.connect(self.VerMovimientos)
         self.view.btnMarcar.clicked.connect(self.MarcarProductos)
+        self.view.btnReposicion.clicked.connect(self.VerReposicion)
         self.view.btnExcel.clicked.connect(self.onClickExcel)
         self.view.txtBuscar.textChanged.connect(self.CargaStock)
         self.view.chkSoloFaltantes.stateChanged.connect(self.CargaStock)
         self.view.chkIncluirSinControlar.stateChanged.connect(self.CargaStock)
         self.view.gridDatos.doubleClicked.connect(self.Ajustar)
+        self.view.gridDatos.cellChanged.connect(self.onMinimoEditado)
 
     def CargaStock(self, *args, **kwargs):
         solo_faltantes = self.view.chkSoloFaltantes.isChecked()
         incluir_sin_controlar = self.view.chkIncluirSinControlar.isChecked()
         busqueda = self.view.txtBuscar.text().strip().lower()
+
+        # Si se estaba mirando la reposicion, cualquier filtro o busqueda
+        # vuelve a la vista completa: la grilla ya no muestra la lista de
+        # compras y el Excel tampoco tiene que exportarla.
+        self._viendo_reposicion = False
+        self.view.gridDatos.textoVacio = self.view.textoVacioStock
 
         # controlados=False trae tambien los productos sin marcar, y el
         # filtro los saca si la casilla esta sin tildar: asi el operador
@@ -110,6 +214,81 @@ class StockController(ControladorBase):
                           str(cantidad), str(a.stockminimo), estado])
 
         self.view.Mostrar(filas)
+
+    def _columna_grilla(self, nombre):
+        """El indice de la columna con ese encabezado, o None."""
+        grilla = self.view.gridDatos
+        for c in range(grilla.columnCount()):
+            item = grilla.horizontalHeaderItem(c)
+            if item is not None and item.text() == nombre:
+                return c
+        return None
+
+    def onMinimoEditado(self, fila, col):
+        """Guarda el minimo editado en la grilla, validandolo.
+
+        Sin esto, el minimo solo se cambia entrando de a un producto al ABM,
+        y cargar 700 minimos es un trabajo que no se hace nunca. La
+        confirmacion es la grilla misma: la columna Estado se recalcula y el
+        cambio se ve en el acto, sin un modal por cada fila.
+        """
+        if self._editando_minimo:
+            return
+        if fila < 0 or fila >= self.view.gridDatos.rowCount():
+            return
+        if col != self._columna_grilla("Minimo"):
+            return
+
+        try:
+            idarticulo = int(str(self.view.gridDatos.ObtenerItem(
+                fila=fila, col="Codigo")))
+        except (TypeError, ValueError):
+            return
+        articulo = Articulo.get_or_none(
+            Articulo.idarticulo == idarticulo)
+        if articulo is None:
+            return
+
+        celda = self.view.gridDatos.item(fila, col)
+        texto = celda.text().strip() if celda is not None else ""
+        try:
+            valor = _a_numero_texto(texto) if texto else None
+        except (ValueError, TypeError):
+            valor = None
+        if valor is None or valor < 0:
+            # No se escribe nada y la celda vuelve a lo que dice la base:
+            # un minimo roto no puede quedar a la vista como si valiera.
+            self._restaura_minimo(fila, col, articulo)
+            Ventanas.showAlert(
+                "Stock", "El mínimo tiene que ser un número mayor o igual "
+                         "que cero.")
+            return
+
+        from decimal import Decimal
+        articulo.stockminimo = Decimal(str(valor)).quantize(
+            Decimal("0.0001"))
+        articulo.save()
+
+        # Se recarga la vista que se estaba mirando: el Estado de la fila
+        # cambio y, en reposicion, la fila hasta puede salir de la lista.
+        self._editando_minimo = True
+        try:
+            if self._viendo_reposicion:
+                self.VerReposicion()
+            else:
+                self.CargaStock()
+        finally:
+            self._editando_minimo = False
+
+    def _restaura_minimo(self, fila, col, articulo):
+        """Devuelve la celda a lo que dice la base, sin disparar el handler."""
+        self._editando_minimo = True
+        try:
+            celda = self.view.gridDatos.item(fila, col)
+            if celda is not None:
+                celda.setText(str(articulo.stockminimo))
+        finally:
+            self._editando_minimo = False
 
     @inicializar_y_capturar_excepciones
     def Ajustar(self, *args, **kwargs):
@@ -185,7 +364,32 @@ class StockController(ControladorBase):
                 "Productos.".format(marcados, len(servicios)))
 
     @inicializar_y_capturar_excepciones
+    def VerReposicion(self, *args, **kwargs):
+        """Muestra lo que hay que reponer, del mas faltante al menos.
+
+        Es `stock.faltantes()` en la grilla: la unica pantalla que lo llama.
+        No es lo mismo que tildar "Solo faltantes", que filtra por Estado en
+        orden de nombre e incluye el "Sin stock" con minimo en 0 (que no es
+        un faltante: 0 significa "no pediste nada").
+
+        Sin faltantes no hay modal: se muestra la grilla vacia con su
+        mensaje. Un alerta modal aca bloquearia la apertura desde el menu,
+        y el test del menu no podria abrir la pantalla.
+        """
+        filas = filas_reposicion()
+        self._viendo_reposicion = True
+        if not filas:
+            self.view.gridDatos.textoVacio = texto_vacio_reposicion()
+            self.view.Mostrar([])
+            return
+        self.view.gridDatos.textoVacio = self.view.textoVacioStock
+        self.view.Mostrar(filas)
+
+    @inicializar_y_capturar_excepciones
     def onClickExcel(self, *args, **kwargs):
+        if self._viendo_reposicion:
+            self.onClickExcelReposicion()
+            return
         archivo = GuardarArchivo(filter="*.XLSX", directory="excel/",
                                  filename="stock")
         if not archivo:
@@ -219,6 +423,59 @@ class StockController(ControladorBase):
             libro.close()
 
         AbrirArchivo(str(archivo))
+
+    @inicializar_y_capturar_excepciones
+    def onClickExcelReposicion(self, *args, **kwargs):
+        """Exporta la lista de compras: lo que falta, con cuanto falta.
+
+        Exporta lo mismo que muestra VerReposicion y en el mismo orden, no
+        la grilla visible: si el Excel y la pantalla tuvieran contenidos
+        distintos, el que concilia con el archivo no tendria por que
+        sospechar nada.
+        """
+        archivo = GuardarArchivo(filter="*.XLSX", directory="excel/",
+                                 filename="reposicion")
+        if not archivo:
+            return
+
+        libro = xlsxwriter.Workbook(str(archivo))
+        try:
+            hoja = libro.add_worksheet()
+            for col, (titulo, ancho) in enumerate(zip(COLUMNAS_REPOSICION,
+                                                      ANCHOS_REPOSICION)):
+                hoja.write(0, col, titulo)
+                hoja.set_column(col, col, ancho)
+
+            fila = 1
+            for n, f in enumerate(stock.faltantes(), 1):
+                if n % 200 == 0:
+                    QApplication.processEvents()
+                a = f["articulo"]
+                hoja.write(fila, 0, a.idarticulo)
+                hoja.write(fila, 1, a.nombre)
+                hoja.write(fila, 2, a.unidad_id)
+                hoja.write(fila, 3, float(f["stock"]))
+                hoja.write(fila, 4, float(f["minimo"]))
+                hoja.write(fila, 5, float(f["faltante"]))
+                fila += 1
+        finally:
+            libro.close()
+
+        AbrirArchivo(str(archivo))
+
+
+class ReposicionController(StockController):
+    """La lista de compras, directo desde el menu.
+
+    Es el Stock con la vista de reposicion ya aplicada: existe para que el
+    menu tenga una entrada propia ("Reposición") que el buscador encuentre.
+    Sin esto, la reposicion seria solo un boton adentro de Stock y buscar
+    "rep" en el lateral no daria nada.
+    """
+
+    def __init__(self):
+        super(ReposicionController, self).__init__()
+        self.VerReposicion()
 
 
 class AjustesStockController(ControladorBase):
@@ -342,6 +599,140 @@ class AjustesStockController(ControladorBase):
                                           observacion=observacion)
         if movimiento is None:
             Ventanas.showAlert("Stock", "No se pudo grabar el ajuste")
+            return
+
+        Ventanas.showAlert(
+            "Stock",
+            "«{}» quedó en {}".format(articulo.nombre,
+                                      stock.stock_de(articulo.idarticulo)))
+        self.view.Cerrar()
+
+
+class ConteoStockController(ControladorBase):
+    """El conteo ciclico de un producto: cuanto hay contra cuanto dice.
+
+    Es un controlador y no un campo mas del ajuste porque la cuenta va al
+    reves: aca el operador dice CUANTO HAY y la diferencia la pone el
+    sistema. En el ajuste dice cuanto ENTRA O SALE. Si estuvieran en el
+    mismo formulario, un contado escrito donde va un delta deja el stock
+    en cualquier numero sin que nada avise.
+    """
+
+    def __init__(self, producto_id=None):
+        super(ConteoStockController, self).__init__()
+        self.view = ConteoStockView()
+        self.conectarWidgets()
+        if producto_id:
+            self.CargaProducto(producto_id)
+
+    def conectarWidgets(self):
+        self.view.btnCerrar.clicked.connect(self.view.Cerrar)
+        self.view.btnGrabar.clicked.connect(self.Grabar)
+        self.view.txtContado.textChanged.connect(self.previsualiza)
+        self.view.txtProducto.textChanged.connect(self.alCambiarProducto)
+
+    def alCambiarProducto(self, *args, **kwargs):
+        """Igual que en el ajuste: si el codigo se escribe a mano, el
+        esperado y el nombre se recalculan. Si no, se cuenta un producto
+        contra el esperado de otro."""
+        texto = self.view.txtProducto.text().strip()
+        if not texto.isdigit():
+            return
+        articulo = Articulo.get_or_none(Articulo.idarticulo == int(texto))
+        if articulo is not None:
+            self.view.lblNombre.setText(articulo.nombre or "")
+            self.view.txtEsperado.setText(str(stock.stock_de(articulo)))
+        self.previsualiza()
+
+    def CargaProducto(self, idarticulo, nombre=None):
+        articulo = Articulo.get_or_none(Articulo.idarticulo == idarticulo)
+        if articulo is None:
+            return
+        self.view.txtProducto.setText(str(idarticulo))
+        self.view.lblNombre.setText(nombre or articulo.nombre or "")
+        self.view.txtEsperado.setText(str(stock.stock_de(articulo)))
+        self.previsualiza()
+
+    def _esperado(self):
+        texto = self.view.txtEsperado.text().strip()
+        try:
+            from decimal import Decimal
+            return Decimal(texto or 0)
+        except Exception:
+            return stock.CERO
+
+    def _contado(self):
+        texto = self.view.txtContado.text().strip()
+        if not texto:
+            return None
+        try:
+            from decimal import Decimal, InvalidOperation
+            return Decimal(texto)
+        except (InvalidOperation, ValueError):
+            return None
+
+    def previsualiza(self, *args, **kwargs):
+        """Muestra la diferencia antes de grabar, en palabras.
+
+        Un numero con signo solo lo lee el que lo escribio: "sobran 3" se
+        entiende sin pensar, "-3" hay que interpretarlo.
+        """
+        contado = self._contado()
+        if contado is None:
+            self.view.lblDiferencia.setText("")
+            return
+        self.view.lblDiferencia.setText(
+            texto_diferencia(diferencia_conteo(self._esperado(), contado)))
+
+    @inicializar_y_capturar_excepciones
+    def Grabar(self, *args, **kwargs):
+        idarticulo = self.view.txtProducto.text().strip()
+        if not idarticulo.isdigit():
+            Ventanas.showAlert("Stock", "Elegí un producto")
+            return
+
+        articulo = Articulo.get_or_none(Articulo.idarticulo == int(idarticulo))
+        if articulo is None:
+            Ventanas.showAlert("Stock", "El producto no existe")
+            return
+        if not stock.controla(articulo):
+            Ventanas.showAlert(
+                "Stock",
+                "«{}» no tiene el control de stock activado.\n\n"
+                "Activalo en Productos si querés contarlo.".format(
+                    articulo.nombre))
+            return
+
+        contado = self._contado()
+        if contado is None:
+            Ventanas.showAlert(
+                "Stock", "Lo contado tiene que ser un número")
+            return
+        if contado < 0:
+            Ventanas.showAlert(
+                "Stock", "Lo contado no puede ser negativo")
+            return
+
+        esperado = stock.stock_de(articulo)
+        diferencia = diferencia_conteo(esperado, contado)
+        if diferencia == 0:
+            # Sin diferencia no hay nada que escribir: un movimiento en cero
+            # no lo deja escribir `registra_ajuste` igual, pero el operador
+            # tiene que saber que el conteo quedo registrado como correcto y
+            # no que se perdio.
+            Ventanas.showAlert(
+                "Stock",
+                "«{}» está bien: lo contado es lo que dice el "
+                "sistema.".format(articulo.nombre))
+            self.view.Cerrar()
+            return
+
+        observacion = observacion_conteo(
+            esperado, contado, self.view.txtObservacion.text())
+        movimiento = stock.registra_ajuste(articulo.idarticulo, diferencia,
+                                           observacion=observacion)
+        if movimiento is None:
+            Ventanas.showAlert("Stock", "No se pudo grabar el conteo")
             return
 
         Ventanas.showAlert(

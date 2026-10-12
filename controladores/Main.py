@@ -63,14 +63,17 @@ from controladores.IVACompras import IVAComprasController
 from controladores.IVAVentas import IVAVentasController
 from controladores.Localidades import LocalidadesController
 from controladores.MigracionBaseDatos import MigracionBaseDatos
+from controladores.ObtieneCAEA import ObtieneCAEAController
+from controladores.Presupuestos import PresupuestosController
 from controladores.Proveedores import ProveedoresController
 from controladores.RG3685Compras import RG3685ComprasController
 from controladores.RG3685Ventas import RG3685VentasController
 from controladores.ReImprimeFactura import ReImprimeFacturaController
 from controladores.ReImprimeRemito import ReImprimeRemitoController
 from controladores.Remitos import RemitoController
-from controladores.Stock import (AjustesStockController, MovimientosStockController,
-                                StockController)
+from controladores.Stock import (AjustesStockController, ConteoStockController,
+                                 MovimientosStockController,
+                                 ReposicionController, StockController)
 from controladores.RindeCAEAIndividual import RindeCAEAIndividualController
 from controladores.TipoComprobantes import TipoComprobantesController
 from controladores.Resguardo import ResguardoController
@@ -111,6 +114,7 @@ class Main(ControladorBase):
         self.CreaTablas()
         self.Migraciones()
         self.AvisarPendientesDeInstalacion()
+        self.AvisarCAEA()
         self.conectarWidgets()
         self.initUi()
 
@@ -163,8 +167,52 @@ class Main(ControladorBase):
             return
 
         Ventanas.showAlert(
-            LeerIni("nombre_sistema"),
+            LeerIni('nombre_sistema'),
             "Todavia falta para poder emitir:\n\n{}".format(formatear(pasos)))
+
+    def _caea_habilitado(self):
+        """Opt-in del modulo CAEA, por empresa.
+
+        Apagado es el default: la empresa que no usa CAEA no ve las
+        pantallas y el modulo queda separado y sin uso. La primera vez se
+        ofrece habilitarlo ahi mismo, sin ir a otra pantalla.
+        """
+        from libs import Ventanas
+        from libs import caea as avisos_caea
+
+        try:
+            if avisos_caea.activo():
+                return True
+        except Exception:
+            print("No se pudo leer si CAEA esta habilitado")
+            return False
+        if Ventanas.showConfirmation(
+                "CAEA",
+                "Esta empresa no usa CAEA.\n\n"
+                "El CAEA es la autorización anticipada para facturar cuando "
+                "ARCA no responde. Si la empresa no lo pide nunca, no hace "
+                "falta habilitar nada.\n\n¿Habilitar el módulo CAEA?",
+                textoOk="Habilitar", textoCancelar="Ahora no"):
+            avisos_caea.habilitar()
+            return True
+        return False
+
+    def AvisarCAEA(self):
+        """Avisa lo del CAEA al arrancar, si hay algo que decir.
+
+        Igual que AvisarPendientesDeInstalacion: solo molesta cuando hay
+        algo pendiente, y nunca puede impedir que la app abra.
+        """
+        from libs import Ventanas
+        from libs import caea as avisos_caea
+
+        try:
+            texto = avisos_caea.aviso()
+        except Exception as e:
+            print("No se pudo revisar el CAEA: {}".format(type(e).__name__))
+            return
+        if texto:
+            Ventanas.showAlert(LeerIni('nombre_sistema'), texto)
 
     def initUi(self):
         """La vista lee sola la configuracion del encabezado y la barra de estado.
@@ -187,6 +235,9 @@ class Main(ControladorBase):
             # silencio con un AttributeError.
             Ventanas.showAlert("Sistema",
                                "La acción '{}' todavía no tiene destino.".format(clave))
+            return
+        if clave in ("obtiene-caea", "rinde-caea") \
+                and not self._caea_habilitado():
             return
         self.view.marcar_activo(clave)
         try:
@@ -224,6 +275,8 @@ class Main(ControladorBase):
         return {
             # -- Facturacion
             "nueva-venta": lambda: self._abrir(VentaSimpleController),
+            "presupuestos": lambda: self._abrir(PresupuestosController,
+                                                usar_exec=False),
             "comprobantes": lambda: self._abrir(FacturaController),
             "remitos": lambda: self._abrir(RemitoController, usar_exec=False),
             "recibos": lambda: self._abrir(EmiteReciboController),
@@ -253,9 +306,12 @@ class Main(ControladorBase):
             # productos van juntos. Los ajustes y los movimientos son de a
             # ratos, asi que van despues.
             "stock": lambda: self._abrir(StockController, usar_exec=False),
+            "reposicion": lambda: self._abrir(ReposicionController,
+                                              usar_exec=False),
             "productos": lambda: self._abrir(ArticulosController, usar_exec=False),
             "importar-articulos": lambda: self._abrir(ImportarArticulosController),
             "ajustes-stock": lambda: self._abrir(AjustesStockController),
+            "conteo-stock": lambda: self._abrir(ConteoStockController),
             "movimientos-stock": lambda: self._abrir(MovimientosStockController),
             "grupos": lambda: self._abrir(ABMGruposController),
             "impuestos": lambda: self._abrir(ABMImpuestoController),
@@ -269,6 +325,7 @@ class Main(ControladorBase):
             "constatacion": lambda: self._abrir(ConstatacionComprobantesController,
                                                usar_exec=False),
             "consulta-cae": lambda: self._abrir(ConsultaCAEController),
+            "obtiene-caea": lambda: self._abrir(ObtieneCAEAController),
             "rinde-caea": lambda: self._abrir(RindeCAEAIndividualController),
 
             # -- Monotributo

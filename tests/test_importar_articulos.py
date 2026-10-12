@@ -670,6 +670,130 @@ def test_el_control_de_stock_se_pide_una_sola_vez(tmp_path, base):
         assert not importararticulos._a_bit(articulo.controlastock)
 
 
+# -- El mínimo por fila -------------------------------------------------------
+
+CABECERA_MINIMO = CABECERA + ["MINIMO"]
+
+
+def test_la_columna_minimo_manda_por_fila(tmp_path, base):
+    """Cada renglón lleva su mínimo y el de la pantalla no pisa a nadie."""
+    archivo = arma_xlsx(tmp_path, [
+        [None, "UNO", None, None, None, "VARIOS", "N", 100, 1.2, 0, 10],
+        [None, "DOS", None, None, None, "VARIOS", "N", 200, 1.2, 0, 20],
+    ], cabeceras=CABECERA_MINIMO)
+
+    importararticulos.importa(archivo, proveedor_id=1, tipoiva="01",
+                              stockminimo=7)
+
+    assert crudo("UNO")["stockminimo"] == Decimal("10")
+    assert crudo("DOS")["stockminimo"] == Decimal("20")
+
+
+def test_sin_columna_minimo_vale_el_de_la_pantalla(tmp_path, base):
+    """Sin columna no cambia nada: es el comportamiento de siempre."""
+    archivo = arma_xlsx(tmp_path, [
+        [None, "UNO", None, None, None, "VARIOS", "N", 100, 1.2, 0],
+    ])
+
+    importararticulos.importa(archivo, proveedor_id=1, tipoiva="01",
+                              stockminimo=7)
+
+    assert crudo("UNO")["stockminimo"] == Decimal("7")
+
+
+def test_minimo_vacio_en_la_fila_usa_el_de_la_pantalla(tmp_path, base):
+    """Celda vacía es "no lo sé", no "este producto no lleva mínimo".
+
+    Si se tomara como 0, el artículo saldría de la reposición sin que nadie
+    lo haya pedido, igual que con el IVA en 0 que no es exento.
+    """
+    archivo = arma_xlsx(tmp_path, [
+        [None, "CON MINIMO", None, None, None, "VARIOS", "N", 100, 1.2, 0, 15],
+        [None, "SIN MINIMO", None, None, None, "VARIOS", "N", 100, 1.2, 0, None],
+    ], cabeceras=CABECERA_MINIMO)
+
+    importararticulos.importa(archivo, proveedor_id=1, tipoiva="01",
+                              stockminimo=7)
+
+    assert crudo("CON MINIMO")["stockminimo"] == Decimal("15")
+    assert crudo("SIN MINIMO")["stockminimo"] == Decimal("7")
+
+
+def test_minimo_negativo_no_entra(tmp_path, base):
+    """Un mínimo bajo cero es un error de la fila, como un costo negativo."""
+    archivo = arma_xlsx(tmp_path, [
+        [None, "OK", None, None, None, "VARIOS", "N", 100, 1.2, 0, 5],
+        [None, "MAL", None, None, None, "VARIOS", "N", 100, 1.2, 0, -3],
+    ], cabeceras=CABECERA_MINIMO)
+
+    resultado = importararticulos.importa(
+        archivo, proveedor_id=1, tipoiva="01")
+
+    assert resultado.creados == ["OK"]
+    assert len(resultado.filas_con_error) == 1
+    assert crudo("OK")["stockminimo"] == Decimal("5")
+
+
+def test_minimo_ilegible_no_tira_la_carga(tmp_path, base):
+    """Un mínimo con letras es error de esa fila, no de las 399 otras."""
+    archivo = arma_xlsx(tmp_path, [
+        [None, "OK", None, None, None, "VARIOS", "N", 100, 1.2, 0, 5],
+        [None, "MAL", None, None, None, "VARIOS", "N", 100, 1.2, 0, "muchos"],
+    ], cabeceras=CABECERA_MINIMO)
+
+    resultado = importararticulos.importa(
+        archivo, proveedor_id=1, tipoiva="01")
+
+    assert resultado.creados == ["OK"]
+    assert len(resultado.filas_con_error) == 1
+
+
+def test_reimportar_actualiza_el_minimo(tmp_path, base):
+    """El mínimo se recarga como el costo: si cambió, se actualiza."""
+    primera = arma_xlsx(tmp_path, [
+        [None, "UNO", None, None, None, "VARIOS", "N", 100, 1.2, 0, 5],
+    ], cabeceras=CABECERA_MINIMO)
+    importararticulos.importa(primera, proveedor_id=1, tipoiva="01")
+    assert crudo("UNO")["stockminimo"] == Decimal("5")
+
+    segunda = arma_xlsx(tmp_path, [
+        [None, "UNO", None, None, None, "VARIOS", "N", 100, 1.2, 0, 9],
+    ], cabeceras=CABECERA_MINIMO, nombre="lista2.xlsx")
+    resultado = importararticulos.importa(
+        segunda, proveedor_id=1, tipoiva="01")
+
+    assert resultado.actualizados == ["UNO"]
+    assert crudo("UNO")["stockminimo"] == Decimal("9")
+
+    # Y la tercera vuelta, sin cambios, no dice que actualizó.
+    tercera = arma_xlsx(tmp_path, [
+        [None, "UNO", None, None, None, "VARIOS", "N", 100, 1.2, 0, 9],
+    ], cabeceras=CABECERA_MINIMO, nombre="lista3.xlsx")
+    resultado = importararticulos.importa(
+        tercera, proveedor_id=1, tipoiva="01")
+
+    assert resultado.actualizados == []
+    assert resultado.sin_cambios == ["UNO"]
+
+
+def test_la_vista_previa_muestra_el_minimo(tmp_path, base):
+    """La previa muestra lo que se va a escribir, mínimo incluido.
+
+    Sin esto, un mínimo mal cargado se descubre después de escribir 400
+    artículos, que es justo lo que la vista previa existe para evitar.
+    """
+    archivo = arma_xlsx(tmp_path, [
+        [None, "UNO", None, None, None, "VARIOS", "N", 100, 1.2, 0, 12],
+        [None, "DOS", None, None, None, "VARIOS", "N", 100, 1.2, 0, None],
+    ], cabeceras=CABECERA_MINIMO)
+
+    previa = importararticulos.previsualiza(
+        archivo, proveedor_id=1, tipoiva="01", stockminimo=7)
+
+    minimos = {f.nombre: f.minimo for f in previa.filas}
+    assert minimos == {"UNO": Decimal("12"), "DOS": Decimal("7")}
+
+
 # -- El archivo de verdad -----------------------------------------------------
 
 # 20 de las 704 filas de la planilla real NO traen GANANCIA. Sin margen por

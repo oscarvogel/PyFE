@@ -18,10 +18,15 @@ El archivo trae estos titulos, en cualquier orden, con espacios de mas y con
 acentos o sin ellos:
 
     CODIGO DE BARRA | NOMBRE1 | Nombre2 | Nombre3 | Nombre4 |
-    GRUPO | PROVEEDOR | COSTO | GANANCIA | IVA
+    GRUPO | PROVEEDOR | COSTO | GANANCIA | IVA | MINIMO
 
 `NOMBRE1..NOMBRE4` son partes de un mismo nombre, no cuatro nombres: el
 proveedor exporta el nombre partido en columnas y hay que volver a pegarlo.
+
+`MINIMO` es opcional: si la fila trae un numero, ese es el stock minimo del
+articulo; si viene vacia o no hay columna, vale el "Stock minimo" de la
+pantalla. Un minimo en 0 no es un faltante ("no pediste nada"), asi que una
+planilla sin la columna deja el catalogo igual que antes.
 
 Por que GANANCIA es un multiplicador
 ------------------------------------
@@ -309,6 +314,7 @@ def leer_filas(archivo):
         col_ganancia = _columna(mapa, "GANANCIA")
         col_proveedor = _columna(mapa, "PROVEEDOR")
         col_iva = _columna(mapa, "IVA")
+        col_minimo = _columna(mapa, "MINIMO", "STOCK MINIMO", "STOCKMINIMO")
         cols_nombre = [col_nombre,
                        _columna(mapa, "NOMBRE2"),
                        _columna(mapa, "NOMBRE3"),
@@ -354,6 +360,11 @@ def leer_filas(archivo):
                     # resuelve aca: significa "no lo se" y lo decide el
                     # operador (ver _iva_de_la_fila).
                     "iva": _numero(celda(col_iva), "IVA"),
+                    # El minimo tal cual viene. None es "la fila no opina" y
+                    # lo decide el valor de la pantalla (ver
+                    # _minimo_de_la_fila). Un texto que no es numero no se
+                    # resuelve aca: la fila se lleva el error con su numero.
+                    "minimo": _numero(celda(col_minimo), "MINIMO"),
                 })
             except FilaInvalida as error:
                 # Un numero ilegible no tira toda la carga: la fila se lleva el
@@ -363,7 +374,7 @@ def leer_filas(archivo):
                     "codbarra": "", "nombre": nombre[:100],
                     "nombreticket": nombre[:30],
                     "costo": None, "ganancia": None, "grupo": "", "proveedor": "",
-                    "iva": None,
+                    "iva": None, "minimo": None,
                 })
 
         if not registros:
@@ -615,6 +626,30 @@ def _iva_de_la_fila(iva_fila, iva_dialogo, codigos_iva):
     return codigo
 
 
+def _minimo_de_la_fila(minimo_fila, minimo_dialogo):
+    """El stock minimo que le corresponde a este renglon.
+
+    Dos casos, como el IVA pero sin catalogo de por medio:
+
+    1. La fila trae un numero: se usa ese. Una planilla con minimos por
+       producto respeta la diferencia, que es justo para lo que sirve leer
+       la columna.
+    2. La fila viene vacia o no hay columna MINIMO: vale el "Stock minimo"
+       de la pantalla. Igual que con el IVA en 0, una celda vacia es "no lo
+       se", no "este producto no lleva minimo": escribir 0 ahi sacaria al
+       articulo de la reposicion sin que nadie lo haya pedido.
+
+    Un minimo negativo es un error de la fila, como un costo negativo: no
+    hay stock minimo que sea menos que nada.
+    """
+    if minimo_fila is None:
+        return minimo_dialogo
+    if minimo_fila < 0:
+        raise FilaInvalida(
+            "el mínimo {} es negativo".format(minimo_fila))
+    return minimo_fila
+
+
 def _resolver_unidad(codigo):
     """La unidad elegida, o 'UN' si esa unidad no existe en la base.
 
@@ -843,6 +878,12 @@ def importa(archivo, proveedor_id, tipoiva, unidad="UN",
 
             iva = _iva_de_la_fila(registro.get("iva"), iva_dialogo, codigos_iva)
 
+            # El minimo sale de la fila, no del valor de la pantalla. Igual
+            # que el proveedor y que el IVA: si la planilla trae MINIMO, cada
+            # articulo lleva el suyo y el campo de la pantalla queda como
+            # respaldo para las filas que vienen vacias.
+            minimo = _minimo_de_la_fila(registro.get("minimo"), stockminimo)
+
             # El proveedor sale de la fila, no del desplegable. Antes se leia
             # la columna PROVEEDOR y se descartaba, y TODOS los articulos
             # quedaban con el proveedor elegido para toda la carga. Con una
@@ -870,7 +911,7 @@ def importa(archivo, proveedor_id, tipoiva, unidad="UN",
                 "concepto": str(concepto),
                 "codbarra": registro["codbarra"],
                 "controlastock": controlastock,
-                "stockminimo": stockminimo,
+                "stockminimo": minimo,
             }
 
             id_articulo = _busca_existente(registro, por_codigo, por_nombre)
@@ -954,7 +995,7 @@ class FilaPrevia:
     """
 
     def __init__(self, numero, nombre, codbarra, proveedor, costo, margen,
-                 precio, estado, motivo=""):
+                  precio, estado, motivo="", minimo=None):
         self.numero = numero
         self.nombre = nombre
         self.codbarra = codbarra
@@ -964,6 +1005,7 @@ class FilaPrevia:
         self.precio = precio
         self.estado = estado        # "nuevo" | "actualiza" | "error"
         self.motivo = motivo
+        self.minimo = minimo
 
 
 def previsualiza(archivo, proveedor_id, tipoiva, unidad="UN",
@@ -1034,6 +1076,12 @@ def previsualiza(archivo, proveedor_id, tipoiva, unidad="UN",
 
             iva = _iva_de_la_fila(registro.get("iva"), iva_dialogo, codigos_iva)
 
+            # Igual que en `importa`: la previa tiene que mostrar lo que se
+            # va a escribir, minimo incluido. Si la previa usara el valor de
+            # la pantalla y la importacion el de la fila, la grilla mentiria
+            # justo en el dato que la hace util.
+            minimo = _minimo_de_la_fila(registro.get("minimo"), stockminimo)
+
             prov_fila, nombre_proveedor = _resolver_proveedor(
                 registro.get("proveedor"), indice_proveedores, proveedor_id)
             if nombre_proveedor:
@@ -1068,6 +1116,7 @@ def previsualiza(archivo, proveedor_id, tipoiva, unidad="UN",
                     margen=margen,
                     precio=precio_desde_incre1(costo, margen),
                     estado="nuevo" if id_articulo is None else "actualiza",
+                    minimo=minimo,
                 ))
             resultado.total_previsualizado += 1
 
@@ -1078,7 +1127,8 @@ def previsualiza(archivo, proveedor_id, tipoiva, unidad="UN",
                 filas.append(FilaPrevia(
                     numero=numero, nombre=registro.get("nombre", ""),
                     codbarra="", proveedor="", costo=None, margen=None,
-                    precio=None, estado="error", motivo=error.motivo))
+                    precio=None, estado="error", motivo=error.motivo,
+                    minimo=None))
 
     resultado.filas = filas
     resultado.total_filas = len(registros)

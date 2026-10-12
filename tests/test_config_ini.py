@@ -35,6 +35,22 @@ if RAIZ not in sys.path:
 CARPETAS = ("libs", "vistas", "controladores", "modelos")
 
 
+@pytest.fixture
+def carpeta_vacia(tmp_path, monkeypatch):
+    """Carpeta de trabajo aislada: lo que se lea o grabe no toca el repo."""
+    from libs import rutas
+
+    monkeypatch.chdir(tmp_path)
+    rutas.limpiar_cache()
+    yield tmp_path
+    rutas.limpiar_cache()
+
+
+def _escribe_ini(carpeta, nombre, empresa):
+    (carpeta / nombre).write_text(
+        "[FACTURA]\nempresa = {}\n".format(empresa), encoding="utf-8")
+
+
 def _fuentes():
     for carpeta in CARPETAS:
         base = os.path.join(RAIZ, carpeta)
@@ -174,7 +190,9 @@ def test_toda_clave_de_configuracion_convertida_existe_en_el_ini():
 # vistas/Stock.py es lo mismo con ventanas en vez de estados: "Ajustar" es la
 # accion principal de la consulta y "Grabar" de la de ajuste. La de ajuste
 # se abre desde la de consulta, asi que las dos ventanas nunca coexisten.
-EXCEPCIONES_PRIMARIOS = {"vistas/ABM.py": 2, "vistas/Stock.py": 2,
+# El dialogo de conteo suma el tercer primario (su "Grabar"): misma regla,
+# otra ventana que tampoco coexiste con las otras dos.
+EXCEPCIONES_PRIMARIOS = {"vistas/ABM.py": 2, "vistas/Stock.py": 3,
                          "vistas/Facturas.py": 2}
 
 
@@ -207,3 +225,71 @@ def test_ninguna_pantalla_tiene_dos_acciones_principales():
 
     assert not ofensores, (
         "pantallas con mas de una accion principal:\n  " + "\n  ".join(ofensores))
+
+
+# -- 3. El ini se elige por linea de comandos -----------------------------------
+
+def test_ini_por_defecto_es_sistema_ini(carpeta_vacia):
+    """Sin flag se lee sistema.ini, como siempre."""
+    from libs.Utiles import LeerIni
+
+    _escribe_ini(carpeta_vacia, "sistema.ini", "VOGEL")
+
+    assert LeerIni(clave="empresa", key="FACTURA") == "VOGEL"
+
+
+def test_ini_se_elige_con_doble_guion(carpeta_vacia, monkeypatch):
+    """`python main.py --ini otro.ini` lee ese archivo."""
+    from libs.Utiles import LeerIni
+
+    _escribe_ini(carpeta_vacia, "sistema.ini", "VOGEL")
+    _escribe_ini(carpeta_vacia, "sistema-patino.ini", "PATINO")
+    monkeypatch.setattr(sys, "argv", ["main.py", "--ini",
+                                      "sistema-patino.ini"])
+
+    assert LeerIni(clave="empresa", key="FACTURA") == "PATINO"
+
+
+def test_ini_tambien_vale_con_a_historico(carpeta_vacia, monkeypatch):
+    """`-a` sigue funcionando: es el mismo destino con otro nombre."""
+    from libs.Utiles import LeerIni
+
+    _escribe_ini(carpeta_vacia, "sistema.ini", "VOGEL")
+    _escribe_ini(carpeta_vacia, "otro.ini", "OTRO")
+    monkeypatch.setattr(sys, "argv", ["main.py", "-a", "otro.ini"])
+
+    assert LeerIni(clave="empresa", key="FACTURA") == "OTRO"
+
+
+def test_grabar_ini_escribe_en_el_archivo_pedido(carpeta_vacia, monkeypatch):
+    """Lo que se graba con --ini no pisa el sistema.ini."""
+    from libs.Utiles import GrabarIni, LeerIni
+
+    _escribe_ini(carpeta_vacia, "sistema.ini", "VOGEL")
+    _escribe_ini(carpeta_vacia, "sistema-patino.ini", "PATINO")
+    monkeypatch.setattr(sys, "argv", ["main.py", "--ini",
+                                      "sistema-patino.ini"])
+
+    GrabarIni(clave="empresa", key="FACTURA", valor="PATINO NUEVO")
+
+    assert LeerIni(clave="empresa", key="FACTURA") == "PATINO NUEVO"
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+    assert LeerIni(clave="empresa", key="FACTURA") == "VOGEL"
+
+
+def test_ruta_config_respeta_ini(carpeta_vacia, monkeypatch):
+    """El asistente mira el archivo pedido: con --ini no aparece si ese
+    ini ya esta configurado."""
+    import os
+
+    from libs.instalacion import es_primer_arranque, ruta_config
+
+    _escribe_ini(carpeta_vacia, "sistema-patino.ini", "PATINO")
+    with open(carpeta_vacia / "sistema-patino.ini", "a",
+              encoding="utf-8") as f:
+        f.write("[param]\nconfigurado = S\nbase = sqlite\n")
+    monkeypatch.setattr(sys, "argv", ["main.py", "--ini",
+                                      "sistema-patino.ini"])
+
+    assert os.path.basename(ruta_config()) == "sistema-patino.ini"
+    assert es_primer_arranque() is False

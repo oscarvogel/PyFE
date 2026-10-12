@@ -76,3 +76,117 @@ def test_diagnostico_afip_ejecuta_wsaa_conexion_y_dummy(tmp_path):
     assert all(paso.ok for paso in pasos)
     assert instancias[0].cacert is None
     assert "AFIP/ARCA esta respondiendo correctamente" in diagnostico.formatear(pasos)
+
+
+# -- Pre-vuelo de la emision ----------------------------------------------------
+
+def _doble_dummy(app="OK", db="OK", auth="OK", conectar=True, dummy=True):
+    """Un FE falso con los servidores en el estado pedido."""
+    class FEv1Doble:
+        def Conectar(self, cache, wsdl=None, cacert=None):
+            if not conectar:
+                self.ErrMsg = "no hay conexion"
+                return False
+            return True
+
+        def Dummy(self):
+            if not dummy:
+                raise ConnectionError("ARCA no responde")
+            self.AppServerStatus = app
+            self.DbServerStatus = db
+            self.AuthServerStatus = auth
+            return True
+
+    return FEv1Doble
+
+
+def test_servidores_ok_cuando_los_tres_responden():
+    from controladores.DiagnosticoAfip import DiagnosticoAfip
+
+    ok, detalle = DiagnosticoAfip(
+        fe_factory=_doble_dummy(), leer_ini=lambda *a, **k: "S").servidores_ok()
+
+    assert ok is True
+    assert "AppServer: OK" in detalle
+
+
+def test_servidores_caidos_si_uno_no_esta_en_ok():
+    """Con la base caida el CAE no sale: un OK parcial es caido."""
+    from controladores.DiagnosticoAfip import DiagnosticoAfip
+
+    ok, detalle = DiagnosticoAfip(
+        fe_factory=_doble_dummy(db="ERROR"),
+        leer_ini=lambda *a, **k: "S").servidores_ok()
+
+    assert ok is False
+    assert "DbServer: ERROR" in detalle
+
+
+def test_servidores_caidos_si_no_conecta():
+    from controladores.DiagnosticoAfip import DiagnosticoAfip
+
+    ok, detalle = DiagnosticoAfip(
+        fe_factory=_doble_dummy(conectar=False),
+        leer_ini=lambda *a, **k: "S").servidores_ok()
+
+    assert ok is False
+    assert detalle, "sin detalle el operador no sabe que mirar"
+
+
+def test_servidores_caidos_si_el_dummy_revienta():
+    from controladores.DiagnosticoAfip import DiagnosticoAfip
+
+    ok, detalle = DiagnosticoAfip(
+        fe_factory=_doble_dummy(dummy=False),
+        leer_ini=lambda *a, **k: "S").servidores_ok()
+
+    assert ok is False
+    assert detalle
+
+
+def test_servidores_caidos_si_no_hay_cliente():
+    from controladores.DiagnosticoAfip import DiagnosticoAfip
+
+    def _romper():
+        raise RuntimeError("sin red")
+
+    ok, detalle = DiagnosticoAfip(
+        fe_factory=_romper, leer_ini=lambda *a, **k: "S").servidores_ok()
+
+    assert ok is False
+    assert detalle
+
+
+# -- El pre-vuelo frena la emision -------------------------------------------------
+
+def test_autorizar_no_pide_numero_si_arca_no_responde(monkeypatch):
+    """Con ARCA caido, fallar antes con "no responde".
+
+    Sin pre-vuelo, la emision pedia numero, intentaba autenticar y el error
+    que llegaba era de autenticacion: el operador terminaba regenerando un
+    certificado que estaba bien. Ademas pedir numero con ARCA caido devuelve
+    el siguiente en 1, que es un numero que no es.
+    """
+    import pytest
+
+    import controladores.Facturas as F
+    from controladores.Facturas import FacturaController
+
+    class _PreVueloCaido:
+        def servidores_ok(self):
+            return False, "AppServer: ERROR | DbServer: OK | AuthServer: OK"
+
+    monkeypatch.setattr(F, "DiagnosticoAfip",
+                        lambda *a, **k: _PreVueloCaido())
+
+    controller = FacturaController.__new__(FacturaController)
+    controller.ObtieneNumeroFacturaSinVista = lambda datos: pytest.fail(
+        "pidio numero con ARCA caido")
+
+    avisos = []
+    ok, aviso = controller._autorizar({}, avisar=avisos.append)
+
+    assert ok is False
+    assert "ARCA no está respondiendo" in aviso["error"]
+    assert "Diagnóstico" in aviso["error"]
+    assert avisos == ["Verificando que ARCA responda"]

@@ -43,6 +43,7 @@ from vistas.VistaBase import VistaBase
 SECCIONES = [
     ("Facturación", "nueva-venta", [
         ("nueva-venta", "Venta rápida", "nueva-venta"),
+        ("presupuestos", "Presupuestos", "documento"),
         ("comprobantes", "Comprobantes", "comprobantes"),
         ("remitos", "Remitos", "carpeta"),
         ("recibos", "Recibos", "cuentas"),
@@ -68,9 +69,11 @@ SECCIONES = [
     ]),
     ("Stock", "productos", [
         ("stock", "Stock", "productos"),
+        ("reposicion", "Reposición", "documento"),
         ("productos", "Productos", "productos"),
         ("importar-articulos", "Importar productos desde Excel", "importar"),
         ("ajustes-stock", "Ajustes de stock", "ajustar-texto"),
+        ("conteo-stock", "Conteo cíclico", "editar"),
         ("movimientos-stock", "Movimientos de stock", "reportes"),
         ("grupos", "Grupos", "vacio"),
         ("impuestos", "Impuestos", "excel"),
@@ -81,6 +84,7 @@ SECCIONES = [
         ("consulta-cuit", "Consulta de CUIT", "buscar"),
         ("constatacion", "Constatación de comprobantes", "check"),
         ("consulta-cae", "Consulta de CAE", "documento"),
+        ("obtiene-caea", "Obtiene CAEA", "certificado"),
         ("rinde-caea", "Rinde CAEA individual", "certificado"),
     ]),
     ("Monotributo", "monotributo", [

@@ -1,5 +1,6 @@
 # coding=utf-8
 import contextlib
+import re
 from decimal import Decimal, InvalidOperation
 
 from peewee import Case, fn
@@ -61,6 +62,7 @@ class VentaSimpleController(ControladorBase):
         self.view.btnCerrar.clicked.connect(self._cerrar)
         self.view.btnAgregar.clicked.connect(self.agregar_articulo)
         self.view.btnEmitir.clicked.connect(self.emitir_factura)
+        self.view.btnPresupuesto.clicked.connect(self.guardar_presupuesto)
         self.view.btnBorrar.clicked.connect(self.borrar_renglon)
         self.view.textArticulo.returnPressed.connect(self.agregar_articulo)
         self.view.textCantidad.returnPressed.connect(self.agregar_articulo)
@@ -105,6 +107,12 @@ class VentaSimpleController(ControladorBase):
         # candado de `_escribiendo`.
         self._pintando = False
         self.view.gridVenta.cellChanged.connect(self.on_celda_editada)
+        # La foto sigue a la fila elegida: navegar la grilla con las flechas
+        # muestra cada producto sin agregarlo de nuevo. Escribir en la grilla
+        # no dispara esto (es seleccion, no edicion), asi que no necesita el
+        # candado de `_escribiendo`.
+        self.view.gridVenta.itemSelectionChanged.connect(
+            self._foto_de_la_fila_elegida)
         self.atajos()
 
     # Atajos del flujo frecuente. Cargar una venta es escribir, buscar y
@@ -386,6 +394,13 @@ class VentaSimpleController(ControladorBase):
 
         Si no aparece ninguno, se ofrece darlo de alta. Ese camino no se toca,
         porque es el que permite cargar algo nuevo sin salir de la pantalla.
+
+        Pistola de codigo de barras: si lo escrito identifica a UN articulo
+        con igualdad (id, codigo de barras o nombre exacto), entra directo
+        con el precio del catalogo y sin dialogo. Con 30 articulos por
+        compra, un dialogo por escaneo hace inviable la caja. Los parciales
+        y los ambiguos siguen con dialogo, que es la confirmacion de que el
+        producto es el que se creia.
         """
         busqueda = self.view.textArticulo.text().strip()
         if not busqueda:
@@ -394,11 +409,29 @@ class VentaSimpleController(ControladorBase):
                 return
             return self._agregar_este_articulo(articulo)
 
+        busqueda, cantidad_pistola = self._separa_cantidad(busqueda)
+        if busqueda is None:
+            # "2*" + Enter: se arma la cantidad y se espera el escaneo, que
+            # llega al mismo campo. La pistola escribe donde esta el foco.
+            if cantidad_pistola is not None and cantidad_pistola <= 0:
+                Ventanas.showAlert(
+                    "Venta", "La cantidad debe ser mayor a cero")
+                return
+            self.view.textCantidad.setText(str(cantidad_pistola))
+            self.view.textArticulo.setText("")
+            self.view.textArticulo.setFocus()
+            return
+
+        exacto = self._articulo_exacto(busqueda)
+        if exacto is not None:
+            return self._agrega_directo(exacto, cantidad_pistola)
+
         if self._articulo_es_ambiguo(busqueda):
             articulo = self.seleccionar_articulo(busqueda)
             if not articulo:
                 return
-            return self._agregar_este_articulo(articulo)
+            return self._agregar_este_articulo(
+                articulo, cantidad=cantidad_pistola)
 
         articulo = self.buscar_articulo(busqueda)
         if not articulo:
@@ -410,7 +443,38 @@ class VentaSimpleController(ControladorBase):
             if not articulo:
                 return
 
-        return self._agregar_este_articulo(articulo)
+        return self._agregar_este_articulo(
+            articulo, cantidad=cantidad_pistola)
+
+    @staticmethod
+    def _separa_cantidad(texto):
+        """Separa el "2*" de "2*codigo" en (busqueda, cantidad).
+
+        Devuelve (texto, None) si no hay asterisco con numero adelante: un
+        nombre con "*" en otro lado se busca tal cual, porque los codigos de
+        barra no llevan asteriscos y un nombre que arranque con digitos y
+        asterisco no existe en la practica.
+
+        Devuelve (None, cantidad) si viene solo el prefijo ("2*"): el que
+        llama arma la cantidad en el campo y espera el escaneo.
+
+        La pistola escribe rapidisimo en el campo que tiene el foco, asi que
+        "2*" tipeado a mano mas escaneo llegan como un solo "2*codigo": este
+        es el unico lugar que tiene que entenderlo.
+        """
+        coincidencia = re.match(
+            r"^\s*(\d+(?:[.,]\d+)?)\s*\*\s*(.*?)\s*$",
+            texto or "", re.DOTALL)
+        if not coincidencia:
+            return texto, None
+        try:
+            cantidad = Decimal(coincidencia.group(1).replace(",", "."))
+        except (InvalidOperation, ValueError, AttributeError):
+            return texto, None
+        resto = (coincidencia.group(2) or "").strip()
+        if not resto:
+            return None, cantidad
+        return resto, cantidad
 
     def _articulo_es_ambiguo(self, busqueda):
         """True si lo escrito puede ser mas de un articulo.
@@ -426,15 +490,20 @@ class VentaSimpleController(ControladorBase):
             return False
         return total > 1
 
-    def _agregar_este_articulo(self, articulo):
+    def _agregar_este_articulo(self, articulo, cantidad=None):
         """Pide cantidad y precio y agrega la linea.
 
         Aca convergen los dos caminos: el que viene del selector del catalogo
         y el que viene de haber escrito el nombre. La linea se arma igual, y
         con la misma validacion de cantidad.
+
+        `cantidad` es la que vino en el "2*" de la pistola, si vino: el
+        dialogo la muestra de entrada en vez del campo de cantidad, que a
+        esta altura tiene cualquier valor anterior.
         """
         try:
-            cantidad = Decimal(self.view.textCantidad.text() or "1")
+            if cantidad is None:
+                cantidad = Decimal(self.view.textCantidad.text() or "1")
         except Exception:
             Ventanas.showAlert("Venta", "La cantidad debe ser numerica")
             return
@@ -448,6 +517,44 @@ class VentaSimpleController(ControladorBase):
             return
 
         cantidad, precio = datos_renglon
+        return self._agrega_renglon(articulo, cantidad, precio)
+
+    def _agrega_directo(self, articulo, cantidad=None):
+        """Agrega la linea sin dialogo, con el precio del catalogo.
+
+        Es el camino de la pistola: el codigo de barras identifica al
+        articulo sin ambiguedad y pedir cantidad y precio por cada escaneo
+        hace inviable la caja. Si el precio esta mal, se corrige en la
+        grilla, que es editable.
+        """
+        try:
+            if cantidad is None:
+                cantidad = Decimal(self.view.textCantidad.text() or "1")
+        except Exception:
+            Ventanas.showAlert("Venta", "La cantidad debe ser numerica")
+            return
+
+        if cantidad <= 0:
+            Ventanas.showAlert("Venta", "La cantidad debe ser mayor a cero")
+            return
+
+        try:
+            precio = Decimal(str(articulo.preciopub))
+        except Exception:
+            Ventanas.showAlert("Venta", "El precio del artículo no es válido")
+            return
+        if precio < 0:
+            Ventanas.showAlert("Venta", "El precio no puede ser negativo")
+            return
+
+        return self._agrega_renglon(articulo, cantidad, precio)
+
+    def _agrega_renglon(self, articulo, cantidad, precio):
+        """Escribe la linea en la grilla y deja la pantalla para la proxima.
+
+        Era la segunda mitad de `_agregar_este_articulo`: el dialogo (o la
+        pistola) ya decidio cantidad y precio, y aca no se valida nada mas.
+        """
         iva = Decimal(str(articulo.tipoiva.iva))
         subtotal = cantidad * precio
 
@@ -463,12 +570,30 @@ class VentaSimpleController(ControladorBase):
             ])
         self.view.textArticulo.setText("")
         self.view.textCantidad.setText("1")
+        self.view.mostrar_foto(articulo)
         self._pinta_el_stock()
         self.recalcular_total()
         # El foco vuelve al producto: cargar una venta es agregar linea por
         # linea, y volver al mouse entre renglones es lo que hace lenta la
         # pantalla.
         self.view.textArticulo.setFocus()
+
+    def _foto_de_la_fila_elegida(self, *args, **kwargs):
+        """Muestra la foto del producto de la fila elegida.
+
+        Sin nada elegido no muestra nada: al borrar el ultimo renglon la
+        foto no puede quedar con el producto que ya no esta.
+        """
+        fila = self.view.gridVenta.currentRow()
+        if fila < 0 or fila >= self.view.gridVenta.rowCount():
+            self.view.mostrar_foto(None)
+            return
+        col_codigo = self._columna("Codigo")
+        codigo = self._codigo_de_la_fila(fila, col_codigo) \
+            if col_codigo is not None else None
+        articulo = Articulo.get_or_none(
+            Articulo.idarticulo == codigo) if codigo else None
+        self.view.mostrar_foto(articulo)
 
     def solicitar_cantidad_y_precio(self, articulo, cantidad):
         dialogo = VentaSimpleCantidadPrecioDialog(
@@ -1127,4 +1252,117 @@ class VentaSimpleController(ControladorBase):
         self.view.textCliente.setText("")
         self.view.textArticulo.setText("")
         self.view.textCantidad.setText("1")
+        self.view.mostrar_foto(None)
         self.recalcular_total()
+
+    @inicializar_y_capturar_excepciones
+    def guardar_presupuesto(self, *args, **kwargs):
+        """Guarda lo cargado como presupuesto (proforma 92), sin emitir.
+
+        No va a ARCA, no mueve stock y no imprime: es una foto de la venta
+        para pasar un precio. Se factura, se reimprime o se borra desde
+        Presupuestos.
+
+        El numero sale del contador de la proforma, no del de ARCA: son
+        numeraciones distintas y mezclarlas dejaria huecos en la
+        facturacion real.
+        """
+        from datetime import date
+
+        from modelos.Cabfact import Cabfact
+        from modelos.Detfact import Detfact
+        from modelos.Formaspago import Formapago
+        from modelos.Tipocomprobantes import TipoComprobante
+
+        renglones = self.obtener_renglones()
+        if not renglones:
+            Ventanas.showAlert("Venta", "Agregue al menos un producto")
+            return
+
+        if self.view.checkConsumidorFinal.isChecked():
+            from controladores.venta_simple_cliente import (
+                id_cliente_consumidor_final)
+            cliente_id = id_cliente_consumidor_final()
+            if cliente_id is None:
+                Ventanas.showAlert(
+                    "Venta",
+                    "No hay un cliente CONSUMIDOR FINAL en la base.\n\n"
+                    "Cree uno con tipo Consumidor Final para vender "
+                    "sin elegir cliente.")
+                return
+        else:
+            if not self.cliente:
+                self.cargar_cliente_desde_busqueda()
+            if not self.cliente:
+                Ventanas.showAlert("Venta", "Seleccione un cliente válido")
+                return
+            cliente_id = self.cliente.idcliente
+
+        from modelos.Clientes import Cliente
+        cliente = Cliente.get_by_id(cliente_id)
+        responsable = a_entero(LeerIni(clave="cat_iva", key="WSFEv1"), 0) == 1
+        totales = calcular_totales(renglones, responsable)
+        try:
+            forma_pago = Formapago.get_by_id(int(str(
+                self.view.cboFormaPago.text()).strip()))
+        except Exception:
+            forma_pago = Formapago.get_by_id(1)
+
+        numero = "0001-{:08d}".format(
+            TipoComprobante().SiguienteNumero(92))
+        cabfact = Cabfact()
+        cabfact.tipocomp = 92
+        cabfact.cliente = cliente_id
+        cabfact.fecha = date.today()
+        cabfact.numero = numero
+        cabfact.neto = totales.total
+        cabfact.netoa = 0
+        cabfact.netob = 0
+        cabfact.iva = totales.iva
+        cabfact.total = totales.total
+        cabfact.descuento = 0
+        cabfact.recargo = 0
+        cabfact.saldo = totales.total
+        cabfact.tipoiva = cliente.tiporesp.idtiporesp
+        cabfact.cajero = 1
+        cabfact.formapago = forma_pago.idformapago
+        cabfact.cuotapago = 1
+        cabfact.percepciondgr = 0
+        cabfact.nombre = cliente.nombre
+        cabfact.domicilio = cliente.domicilio
+        cabfact.cae = ""
+        cabfact.venccae = date.today()
+        cabfact.concepto = "1"
+        cabfact.desde = date.today()
+        cabfact.hasta = date.today()
+
+        from modelos.ModeloBase import db
+        with db.atomic():
+            cabfact.save()
+            for renglon in renglones:
+                articulo = Articulo.get_or_none(
+                    Articulo.idarticulo == int(renglon.codigo)
+                    if str(renglon.codigo).strip().isdigit() else -1)
+                if articulo is None:
+                    continue
+                detfact = Detfact()
+                detfact.idcabfact = cabfact.idcabfact
+                detfact.idarticulo = articulo.idarticulo
+                detfact.cantidad = renglon.cantidad
+                detfact.unidad = articulo.unidad
+                detfact.costo = articulo.costo
+                detfact.precio = renglon.precio_unitario
+                detfact.tipoiva = articulo.tipoiva.codigo
+                detfact.montoiva = round(
+                    renglon.cantidad * renglon.precio_unitario
+                    * renglon.iva / 100, 4)
+                detfact.montodgr = 0
+                detfact.montomuni = 0
+                detfact.descad = renglon.detalle
+                detfact.detalle = renglon.detalle[:40]
+                detfact.descuento = 0
+                detfact.save()
+
+        Ventanas.showAlert(
+            "Venta", "Presupuesto {} guardado.".format(numero))
+        self._limpiar_para_la_siguiente()

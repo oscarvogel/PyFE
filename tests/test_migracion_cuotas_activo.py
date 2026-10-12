@@ -87,7 +87,7 @@ def test_upgrade_11_a_12_agrega_activo_y_activa_los_planes():
 
     assert datos["fallidas"] == [], \
         "migrar a 12 fallo: {}".format(datos["fallidas"])
-    assert datos["version"] == "12"
+    assert datos["version"] == "14"
     assert "activo" in datos["columnas"], \
         "cuotaspago no gano activo: {}".format(datos["columnas"])
     assert datos["planes"], "la migracion se comio los planes"

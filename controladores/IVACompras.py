@@ -25,6 +25,42 @@ __copyright__ = "Copyright (C) 2018 Jose Oscar Vogel"
 __license__ = "GPL 3.0"
 __version__ = "0.1"
 
+
+def clasifica_netos(detalles, es_monotributo=False):
+    """Los netos del comprobante separados por alicuota.
+
+    Devuelve (neto21, neto105, neto27, neto_otras, monotributo). Las tasas
+    que no tienen columna propia (2.5, 5 y las que vengan) caen en
+    `neto_otras`: antes se perdian en silencio y el total del libro no
+    cerraba contra la suma de sus columnas. El monotributo (iva 0 en
+    comprobante C) va aparte, como estaba.
+
+    Va en funcion y no adentro de Exporta para poder probarla sin Qt ni
+    Excel: el libro es presentacion, la clasificacion es la cuenta.
+    """
+    neto21 = decimal.Decimal(0)
+    neto105 = decimal.Decimal(0)
+    neto27 = decimal.Decimal(0)
+    neto_otras = decimal.Decimal(0)
+    monotributo = decimal.Decimal(0)
+    for det in detalles:
+        neto = decimal.Decimal(str(det.neto or 0))
+        tasa = decimal.Decimal(str(det.iva or 0))
+        if tasa == 21:
+            neto21 += neto
+        elif tasa == decimal.Decimal("10.5"):
+            neto105 += neto
+        elif tasa == 27:
+            neto27 += neto
+        elif tasa == 0 and es_monotributo:
+            monotributo += neto
+        elif tasa == 0:
+            neto_otras += neto
+        else:
+            neto_otras += neto
+    return neto21, neto105, neto27, neto_otras, monotributo
+
+
 class IVAComprasController(ControladorBase):
 
     def __init__(self):
@@ -63,13 +99,14 @@ class IVAComprasController(ControladorBase):
         worksheet.write(row, col + 5, 'Neto 21%')
         worksheet.write(row, col + 6, 'Neto 10.5%')
         worksheet.write(row, col + 7, 'Neto 27%')
-        worksheet.write(row, col + 8, 'IVA')
-        worksheet.write(row, col + 9, 'Perc IVA')
-        worksheet.write(row, col + 10, 'Exento')
-        worksheet.write(row, col + 11, 'Imp. Int')
-        worksheet.write(row, col + 12, 'DGR')
-        worksheet.write(row, col + 13, 'Monotributo')
-        worksheet.write(row, col + 14, 'Total')
+        worksheet.write(row, col + 8, 'Neto otras alic.')
+        worksheet.write(row, col + 9, 'IVA')
+        worksheet.write(row, col + 10, 'Perc IVA')
+        worksheet.write(row, col + 11, 'Exento')
+        worksheet.write(row, col + 12, 'Imp. Int')
+        worksheet.write(row, col + 13, 'DGR')
+        worksheet.write(row, col + 14, 'Monotributo')
+        worksheet.write(row, col + 15, 'Total')
         for cab in cabecera:
             self.view.avance.actualizar(i / total * 100)
             row += 1
@@ -80,19 +117,9 @@ class IVAComprasController(ControladorBase):
             worksheet.write(row, col + 4, cab.cai)
 
             detalle = DetFactProv.select().where(DetFactProv.idpcabecera == cab.idpcabfact)
-            neto21 = decimal.Decimal.from_float(0.)
-            neto105 = decimal.Decimal.from_float(0.)
-            neto27 = decimal.Decimal.from_float(0.)
-            monotributo = decimal.Decimal.from_float(0.)
-            for det in detalle:
-                if det.iva == 21:
-                    neto21 += det.neto
-                elif det.iva == 10.5:
-                    neto105 += det.neto
-                elif det.iva == 27:
-                    neto27 += det.neto
-                elif det.iva == 0 and cab.tipocomp.abreviatura.strip() == 'C':
-                    monotributo += det.neto
+            es_monotributo = cab.tipocomp.abreviatura.strip() == 'C'
+            neto21, neto105, neto27, neto_otras, monotributo = clasifica_netos(
+                detalle, es_monotributo=es_monotributo)
 
             multiplicador = decimal.Decimal.from_float(-1.) if cab.tipocomp.lado.strip() == 'H' else \
                 decimal.Decimal.from_float(1.)
@@ -100,13 +127,14 @@ class IVAComprasController(ControladorBase):
             worksheet.write(row, col + 5, neto21 * multiplicador)
             worksheet.write(row, col + 6, neto105 * multiplicador)
             worksheet.write(row, col + 7, neto27 * multiplicador)
-            worksheet.write(row, col + 8, cab.iva * multiplicador)
-            worksheet.write(row, col + 9, cab.percepcioniva * multiplicador)
-            worksheet.write(row, col + 10, cab.exentos * multiplicador)
-            worksheet.write(row, col + 11, cab.impuestos * multiplicador)
-            worksheet.write(row, col + 12, cab.percepciondgr * multiplicador)
-            worksheet.write(row, col + 13, monotributo * multiplicador)
-            worksheet.write(row, col + 14, '=sum(F{}:N{})'.format(row + 1,row + 1))
+            worksheet.write(row, col + 8, neto_otras * multiplicador)
+            worksheet.write(row, col + 9, cab.iva * multiplicador)
+            worksheet.write(row, col + 10, cab.percepcioniva * multiplicador)
+            worksheet.write(row, col + 11, cab.exentos * multiplicador)
+            worksheet.write(row, col + 12, cab.impuestos * multiplicador)
+            worksheet.write(row, col + 13, cab.percepciondgr * multiplicador)
+            worksheet.write(row, col + 14, monotributo * multiplicador)
+            worksheet.write(row, col + 15, '=sum(F{}:O{})'.format(row + 1,row + 1))
 
         workbook.close()
         self.view.avance.setVisible(False)

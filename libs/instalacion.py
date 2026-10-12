@@ -40,7 +40,9 @@ def ruta_config():
 
     analizador = argparse.ArgumentParser(add_help=False)
     analizador.add_argument("-i", "--inicio", default=None)
-    analizador.add_argument("-a", "--archivo", default=rutas.NOMBRE_INI)
+    # Mismo alias que LeerIni/GrabarIni: `python main.py --ini otro.ini`
+    # tiene que mirar ese archivo en todos lados, no solo al leer claves.
+    analizador.add_argument("-a", "--archivo", "--ini", default=rutas.NOMBRE_INI)
     args, _ = analizador.parse_known_args()
     carpeta = args.inicio or rutas.carpeta_datos()
     return os.path.join(carpeta, args.archivo)

@@ -93,7 +93,9 @@ class ConstatacionComprobantesController(ControladorBase):
         else:
             detalle = "Observado"
         self.estado = detalle
-        self.obs = WSCDC.Obs.encode('utf-8')
+        # En texto, no en bytes: con `.encode()` el PDF salia con "b'...'" y
+        # `detalle += ...` mezclaba los dos tipos.
+        self.obs = str(WSCDC.Obs or "")
 
         detalle += WSCDC.Obs
         if WSCDC.Resultado == "R":

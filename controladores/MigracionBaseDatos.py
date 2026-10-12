@@ -112,6 +112,12 @@ class MigracionBaseDatos(ControladorBase):
         if int(ParamSist.ObtenerParametro("VERSION_DB") or 0) < 12:
             self.MigrarVersion12()
 
+        if int(ParamSist.ObtenerParametro("VERSION_DB") or 0) < 13:
+            self.MigrarVersion13()
+
+        if int(ParamSist.ObtenerParametro("VERSION_DB") or 0) < 14:
+            self.MigrarVersion14()
+
         # No usa el migrator, y va antes de RealizaMigraciones: es una
         # correccion de DATOS, no de esquema, asi que tiene que correr tambien
         # en una base recien creada, donde las migraciones de esquema fallan
@@ -132,7 +138,7 @@ class MigracionBaseDatos(ControladorBase):
                 "fallidas, y el proximo arranque las reintenta.",
                 ParamSist.ObtenerParametro("VERSION_DB") or "0")
         else:
-            ParamSist.GuardarParametro("VERSION_DB", "12")
+            ParamSist.GuardarParametro("VERSION_DB", "14")
 
         if getattr(self, "_fk_sin_hacer", False):
             logging.info(
@@ -731,6 +737,29 @@ class MigracionBaseDatos(ControladorBase):
         except Exception as e:
             logging.warning("No se pudo activar los planes existentes: %s",
                             e)
+
+    def MigrarVersion13(self):
+        """Foto por producto: donde va la imagen del articulo.
+
+        `articulos.imagen` guarda la RUTA relativa a la carpeta de datos, no
+        el archivo (ver modelos/Articulos.py). En una base nueva no hay nada
+        que hacer: MigrarVersion0 ya crea la tabla desde el modelo.
+        """
+        migrator = self.migrator
+        colfoto = CharField(max_length=200, default='')
+        self._agregar_columna(migrator, 'articulos', 'imagen', colfoto)
+
+    def MigrarVersion14(self):
+        """Con que CAEA se emitio/informo cada comprobante.
+
+        `cabfact.caea` ata el comprobante a la autorizacion anticipada: es
+        lo que permite avisar que comprobantes siguen sin rendir. En una
+        base nueva no hay nada que hacer: MigrarVersion0 ya crea la tabla
+        desde el modelo.
+        """
+        migrator = self.migrator
+        colcaea = CharField(max_length=20, default='')
+        self._agregar_columna(migrator, 'cabfact', 'caea', colcaea)
 
     def CorregirCondicionIvaReceptor(self):
         """Arregla la condicion de IVA del receptor de las bases viejas.

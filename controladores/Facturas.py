@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import QApplication
 from os.path import join
 
 from controladores.ControladorBase import ControladorBase
+from controladores.DiagnosticoAfip import DiagnosticoAfip
 from controladores.FCE import WsFECred
 from controladores.FE import FEv1, PyQRv1
 from controladores.FacturaBranding import aplicar_marca_factura, cargar_config_marca_factura, obtener_formato_factura
@@ -33,12 +34,38 @@ from modelos.Formaspago import Formapago
 from modelos.Impuestos import Impuesto
 from modelos.ModeloBase import db
 from modelos.ParametrosSistema import ParamSist
-from modelos.Tipocomprobantes import TipoComprobante
+from modelos.Tipocomprobantes import TipoComprobante, lleva_asociado
 from modelos.Tipoiva import Tipoiva
 from pyafipws.pyfepdf import FEPDF
 from vistas.Busqueda import UiBusqueda
 
 from vistas.Facturas import FacturaView
+
+
+def siguiente_numero_local(tipo_cbte, punto_vta):
+    """El proximo numero correlativo local, para emitir con CAEA.
+
+    Es el maximo guardado para ese tipo y punto de venta, mas uno. ARCA
+    valida la correlatividad al rendir, asi que el numero no se inventa:
+    sigue la serie local, que incluye los autorizados con CAE.
+    """
+    try:
+        tipo = int(tipo_cbte)
+        punto = int(punto_vta)
+    except (TypeError, ValueError):
+        return 1
+    prefijo = "{:04d}-".format(punto)
+    maximo = 0
+    consulta = Cabfact.select(Cabfact.numero).where(
+        (Cabfact.tipocomp == tipo)
+        & Cabfact.numero.startswith(prefijo))
+    for fila in consulta:
+        try:
+            numero = int(str(fila.numero).split("-", 1)[1])
+        except (IndexError, TypeError, ValueError):
+            continue
+        maximo = max(maximo, numero)
+    return maximo + 1
 
 
 class _EmisionWorker(QObject):
@@ -576,10 +603,12 @@ class FacturaController(ControladorBase):
     # sin explicacion hace pensar que la app se colgo.
     ETAPAS_EMISION = [
         "Comprobando los datos",
+        "Verificando que ARCA responda",
         "Preparando el numero de comprobante",
         "Autenticando en AFIP",
         "Conectando al servicio de facturacion",
         "Enviando la factura",
+        "Emitiendo con CAEA",
         "Obteniendo el CAE",
         "Guardando la factura",
     ]
@@ -594,6 +623,12 @@ class FacturaController(ControladorBase):
     # evita que una venta con remito baje el stock dos veces. Ver
     # libs/stock.py::aplica_factura, que es donde vive la regla.
     idremito = None
+
+    # El CAEA con el que se emitio, si se emitio con CAEA. Lo pone _autorizar
+    # y lo lee GrabaFE para guardar el vinculo (cabfact.caea) y el
+    # vencimiento. None es lo normal: la emision comun no lo toca.
+    _caea_usado = None
+    _caea_hasta = None
 
     # Candado del buscador de clientes. Ver buscar_cliente(): sin esto, al
     # abrirse el dialogo modal Qt le saca el foco al campo y eso vuelve a
@@ -638,6 +673,30 @@ class FacturaController(ControladorBase):
             self._progreso = None
         return emitida
 
+    def _ofrecer_caea(self):
+        """(numero, hasta) para emitir con CAEA, o None.
+
+        Solo si hay uno vigente para emitir hoy (ver
+        libs/caea.py::vigente_para_emitir) Y el operador acepta. Es la
+        salida cuando el pre-vuelo fallo: sin CAEA vigente no hay nada que
+        ofrecer y ni se pregunta.
+        """
+        from libs import caea as avisos_caea
+
+        vigente = avisos_caea.vigente_para_emitir()
+        if vigente is None:
+            return None
+        numero, hasta = vigente
+        if Ventanas.showConfirmation(
+                "Emitir con CAEA",
+                "ARCA no responde, pero hay un CAEA vigente ({} hasta "
+                "{}).\n\nSe emite con ese número y después hay que "
+                "rendirlo en ARCA/AFIP → Rinde CAEA individual.\n\n"
+                "¿Emitir con CAEA?".format(numero, hasta),
+                textoOk="Emitir con CAEA", textoCancelar="No emitir"):
+            return numero, hasta
+        return None
+
     def _emitir_en_hilo(self, datos):
         """Emite en un hilo de trabajo y espera el resultado.
 
@@ -646,10 +705,85 @@ class FacturaController(ControladorBase):
         mientras ARCA procesa. Es lo que hace seguro tomar la foto de los
         datos en un solo momento.
 
+        Si el pre-vuelo fallo y hay CAEA vigente, se ofrece emitir con
+        CAEA y se intenta de nuevo: son dos intentos como maximo, el normal
+        y el de contingencia.
+
         Devuelve True solo si la factura quedo autorizada y guardada. Cada
         salida anticipada devuelve False, y el que se emite sin guardar
         tambien: autorizada sin guardar es un problema que hay que avisar, no
         una venta terminada.
+        """
+        ok, aviso = self._intento_emision(datos)
+
+        if not ok and (aviso or {}).get("prevuelo_fallo"):
+            ofrecido = self._ofrecer_caea()
+            if ofrecido is not None:
+                numero, hasta = ofrecido
+                datos["caea"] = numero
+                datos["caea_hasta"] = hasta
+                self._fija_numero_local(datos)
+                ok, aviso = self._intento_emision(datos)
+
+        if aviso is None:
+            # El hilo murio sin devolver nada. Puede ser una caida de red o un
+            # cierre de la ventana; en cualquier caso no se sabe si ARCA
+            # autorizo, asi que NO se toca la base y se avisa con la duda
+            # explícita, que es lo que hay que hacer con una factura dudosa.
+            Ventanas.showError(
+                LeerIni('nombre_sistema'),
+                "No se pudo saber si la factura se autorizó.",
+                que_hacer="Puede que ARCA la haya autorizado y el programa haya "
+                          "cerrado antes de recibir la respuesta. NO la emita "
+                          "de nuevo: entre en Comprobantes y vea si aparece. Si "
+                          "aparece, reimprima el PDF desde Reimprimir factura; "
+                          "si no aparece, llame y lo verificamos con el CAE.",
+                detalle="El hilo de emisión terminó sin devolver resultado.")
+            return False
+
+        ok = self._aplicar_resultado(ok, aviso)
+
+        if not ok:
+            Ventanas.showError(
+                LeerIni('nombre_sistema'),
+                "No se pudo emitir la factura.",
+                que_hacer="Revise el detalle. Si el problema es de "
+                          "certificacion, corra Diagnostico desde "
+                          "Configuracion. Si es un rechazo de ARCA, el codigo "
+                          "de observacion esta en el detalle.",
+                detalle=self._mensaje_error_emision())
+            return False
+
+        # Guardar la factura SIEMPRE en el hilo principal: peewee no es
+        # thread-safe y esta es la unica parte que escribe en la base.
+        with Ventanas.Progreso("Guardando la factura",
+                               ["Guardando en la base"]) as barra:
+            barra.avanzar("Guardando en la base")
+            guardado = self.GrabaFE()
+            if not guardado:
+                Ventanas.showError(
+                    LeerIni('nombre_sistema'),
+                    "La factura se autorizó pero no se pudo guardar.",
+                    que_hacer="La factura con CAE {} ya está autorizada en ARCA y "
+                              "no se puede deshacer. Anótela y avise: se puede "
+                              "cargar a mano, pero no la vuelva a emitir.".format(
+                                  self.view.cae or "(sin CAE)"),
+                    detalle=self._mensaje_error_emision())
+                return False
+
+        # La factura quedo autorizada y guardada: se cierra la pantalla, que ya
+        # cumplio su parte. Cuando la pantalla nunca se mostro, cerrar una
+        # ventana oculta no hace nada, y por eso se puede emitir desde la venta
+        # rapida sin abrirla.
+        self.view.Cerrar()
+        return True
+
+    def _intento_emision(self, datos):
+        """Un intento en el hilo de trabajo. Devuelve (ok, aviso).
+
+        Va separado porque con CAEA puede haber dos: el normal y el de
+        contingencia. Lo unico que cruza entre intentos son los datos, que
+        ya son planos.
         """
         estado = {"ok": False, "aviso": None}
         listo = threading.Event()
@@ -686,58 +820,24 @@ class FacturaController(ControladorBase):
             self._hilo.quit()
             self._hilo.wait(5000)      # 5 s sobran para un return limpio
 
-        if estado["aviso"] is None:
-            # El hilo murio sin devolver nada. Puede ser una caida de red o un
-            # cierre de la ventana; en cualquier caso no se sabe si ARCA
-            # autorizo, asi que NO se toca la base y se avisa con la duda
-            # explícita, que es lo que hay que hacer con una factura dudosa.
-            Ventanas.showError(
-                LeerIni('nombre_sistema'),
-                "No se pudo saber si la factura se autorizó.",
-                que_hacer="Puede que ARCA la haya autorizado y el programa haya "
-                          "cerrado antes de recibir la respuesta. NO la emita "
-                          "de nuevo: entre en Comprobantes y vea si aparece. Si "
-                          "aparece, reimprima el PDF desde Reimprimir factura; "
-                          "si no aparece, llame y lo verificamos con el CAE.",
-                detalle="El hilo de emisión terminó sin devolver resultado.")
-            return False
+        return estado["ok"], estado["aviso"]
 
-        ok = self._aplicar_resultado(estado["ok"], estado["aviso"])
+    def _fija_numero_local(self, datos):
+        """Pone en la pantalla el correlativo local para emitir con CAEA.
 
-        if not ok:
-            Ventanas.showError(
-                LeerIni('nombre_sistema'),
-                "No se pudo emitir la factura.",
-                que_hacer="Revise el detalle. Si el problema es de "
-                          "certificacion, corra Diagnostico desde "
-                          "Configuracion. Si es un rechazo de ARCA, el codigo "
-                          "de observacion esta en el detalle.",
-                detalle=self._mensaje_error_emision())
-            return False
-
-        # Guardar la factura SIEMPRE en el hilo principal: peewee no es
-        # thread-safe y esta es la unica parte que escribe en la base.
-        with Ventanas.Progreso("Guardando la factura",
-                               ["Guardando en la base"]) as barra:
-            barra.avanzar("Guardando en la base")
-            guardado = self.GrabaFE()
-            if not guardado:
-                Ventanas.showError(
-                    LeerIni('nombre_sistema'),
-                    "La factura se autorizó pero no se pudo guardar.",
-                    que_hacer="La factura con CAE {} ya está autorizada en ARCA y "
-                              "no se puede deshacer. Anótela y avise: se puede "
-                              "cargar a mano, pero no la vuelva a emitir.".format(
-                                  self.view.cae or "(sin CAE)"),
-                    detalle=self._mensaje_error_emision())
-                return False
-
-        # La factura quedo autorizada y guardada: se cierra la pantalla, que ya
-        # cumplio su parte. Cuando la pantalla nunca se mostro, cerrar una
-        # ventana oculta no hace nada, y por eso se puede emitir desde la venta
-        # rapida sin abrirla.
-        self.view.Cerrar()
-        return True
+        Corre en el hilo principal, como todo lo que toca widgets: el numero
+        que sigue lo decide la base local, porque a ARCA no se le puede
+        preguntar (es lo que no anda).
+        """
+        numero = siguiente_numero_local(datos.get("tipo_cbte"),
+                                        datos.get("punto_vta"))
+        datos["cbt_desde"] = numero
+        try:
+            self.view.layoutFactura.lineEditNumero.setText(
+                str(numero).zfill(8))
+            self.view.layoutFactura.AssignNumero()
+        except Exception:
+            pass
 
     def _etapa(self, nombre):
         """Avanza el progreso, si hay alguno abierto."""
@@ -894,9 +994,30 @@ class FacturaController(ControladorBase):
 
         aviso = {"ok": False, "cae": "", "resultado": "", "vencimiento": "",
                  "error": ""}
+        # Se resetean en cada intento: un segundo intento comun despues de
+        # uno con CAEA no tiene que arrastrar el vinculo.
+        self._caea_usado = None
+        self._caea_hasta = None
 
-        avisar("Preparando el numero de comprobante")
-        self.ObtieneNumeroFacturaSinVista(datos)
+        # Con CAEA no hay pre-vuelo: el operador ya decidio emitir con la
+        # autorizacion anticipada, y el Dummy volveria a fallar igual.
+        en_caea = bool(datos.get("caea"))
+        if not en_caea:
+            avisar("Verificando que ARCA responda")
+            responde, detalle = DiagnosticoAfip().servidores_ok()
+            if not responde:
+                aviso["error"] = (
+                    "ARCA no está respondiendo ({}). Revise la conexión a "
+                    "internet y vuelva a intentar. Si sigue igual, corra "
+                    "Diagnóstico desde Configuración.".format(detalle))
+                aviso["prevuelo_fallo"] = True
+                return False, aviso
+
+        if not en_caea:
+            avisar("Preparando el numero de comprobante")
+            self.ObtieneNumeroFacturaSinVista(datos)
+        # Con CAEA el numero ya viene puesto (correlativo local, ver
+        # _ofrecer_caea): pedirlo a ARCA es lo que no anda.
 
         wsfev1 = FEv1()
         avisar("Autenticando en ARCA")
@@ -924,7 +1045,7 @@ class FacturaController(ControladorBase):
             "PRODUCTOYSERVICIOS": wsfev1.PRODUCTOYSERVICIOS,
         }[datos["concepto"]]
 
-        avisar("Enviando la factura")
+        avisar("Enviando la factura" if not en_caea else "Emitiendo con CAEA")
         ok = self.crear_factura_wsfe(
             wsfev1, concepto, datos["tipo_doc"],
             datos["documento"].replace("-", ""), datos["tipo_cbte"],
@@ -933,7 +1054,8 @@ class FacturaController(ControladorBase):
             datos["imp_iva"], datos["imp_trib"], datos["imp_op_ex"],
             datos["fecha_cbte"], datos["fecha_venc_pago"],
             datos["fecha_serv_desde"], datos["fecha_serv_hasta"],
-            datos["moneda_id"], datos["moneda_ctz"])
+            datos["moneda_id"], datos["moneda_ctz"],
+            caea=datos.get("caea"))
 
         if not ok:
             aviso["error"] = DeCodifica(getattr(wsfev1, "ErrMsg", "")) or \
@@ -941,7 +1063,7 @@ class FacturaController(ControladorBase):
             return False, aviso
 
         # Agregar comprobantes asociados (si es una NC / ND).
-        if datos["tipo_cbte"] in [2, 3, 7, 8, 12, 13]:
+        if lleva_asociado(datos["tipo_cbte"]):
             wsfev1.AgregarCmpAsoc(datos["tipo_cbte"], datos["asociado_pto"],
                                   datos["asociado_nro"])
 
@@ -986,7 +1108,14 @@ class FacturaController(ControladorBase):
         aviso["ok"] = True
         aviso["cae"] = cae
         aviso["resultado"] = wsfev1.Resultado
-        aviso["vencimiento"] = wsfev1.Vencimiento
+        if en_caea:
+            # Sin vencimiento de CAE: la vigencia es la del CAEA, que viajo
+            # en los datos y es lo que se guarda en la cabecera.
+            aviso["vencimiento"] = datos.get("caea_hasta", "")
+            self._caea_usado = datos.get("caea")
+            self._caea_hasta = datos.get("caea_hasta")
+        else:
+            aviso["vencimiento"] = wsfev1.Vencimiento
         return True, aviso
 
     def _aplicar_resultado(self, ok, aviso):
@@ -1118,10 +1247,19 @@ class FacturaController(ControladorBase):
         cabfact.nombre = self.view.lblNombreCliente.text()
         cabfact.domicilio = self.view.lineEditDomicilio.text()
         cabfact.cae = self.view.cae
-        # La fecha del vencimiento se convierte aca, en un solo lugar. Antes
-        # salia de un `Fecha` de Qt que se llenaba con `format="Ymd"`, y el
-        # mismo dato estaba en dos formatos dando vueltas por la pantalla.
-        venc = self._vencimiento_a_fecha(self.view.vencimiento_cae_sql)
+        # Con CAEA se guarda el vinculo y la vigencia como vencimiento: es
+        # lo que despues permite saber que hay que rendir este comprobante.
+        caea_usado = getattr(self, "_caea_usado", None)
+        cabfact.caea = caea_usado or ""
+        if caea_usado:
+            venc = self._vencimiento_a_fecha(getattr(self, "_caea_hasta",
+                                                     ""))
+        else:
+            # La fecha del vencimiento se convierte aca, en un solo lugar.
+            # Antes salia de un `Fecha` de Qt que se llenaba con
+            # `format="Ymd"`, y el mismo dato estaba en dos formatos dando
+            # vueltas por la pantalla.
+            venc = self._vencimiento_a_fecha(self.view.vencimiento_cae_sql)
         cabfact.venccae = venc or date.today()
         cabfact.concepto = self.concepto
         cabfact.desde = self.view.fechaDesde.date().toPyDate()
@@ -1183,8 +1321,11 @@ class FacturaController(ControladorBase):
                     # la transaccion revierte el conjunto.
                     pass
 
-            # Agregar comprobantes asociados(si es una NC / ND):
-            if str(self.view.cboComprobante.text()).find('credito'):
+            # Agregar comprobantes asociados (si es una NC / ND). Se decide
+            # por codigo (ver lleva_asociado): el `find('credito')` anterior
+            # daba -1 para las facturas comunes, y -1 es truthy, asi que
+            # TODAS guardaban asociado.
+            if lleva_asociado(self.tipo_cpte):
                 cpbte = CpbteRel()
                 cpbte.idcabfact = cabfact.idcabfact
                 if self.tipo_cpte == 13:
@@ -1680,19 +1821,19 @@ class FacturaController(ControladorBase):
                 retorno = False
 
         return retorno
-
-    def crear_factura_wsfe(self, wsfev1, concepto=1, tipo_doc=80, nro_doc='', tipo_cbte=1, punto_vta=0,
+    def crear_factura_wsfe(self, wsfev1, concepto=1, tipo_doc=80, nro_doc='',
+                           tipo_cbte=1, punto_vta=0,
                            cbt_desde=0, cbt_hasta=0, imp_total=0.0, imp_tot_conc=0.0, imp_neto=0.0,
                            imp_iva=0.0, imp_trib=0.0, imp_op_ex=0.0, fecha_cbte='',
                            fecha_venc_pago=None, fecha_serv_desde=None, fecha_serv_hasta=None,
-                           moneda_id='PES', moneda_ctz='1.000'):
+                           moneda_id='PES', moneda_ctz='1.000', caea=None):
         condicion_iva_receptor_id = self.cliente.tiporesp.condicion_iva_receptor_id
         return wsfev1.CrearFactura(
             concepto, tipo_doc, nro_doc, tipo_cbte, punto_vta,
             cbt_desde, cbt_hasta, imp_total, imp_tot_conc, imp_neto,
             imp_iva, imp_trib, imp_op_ex, fecha_cbte, fecha_venc_pago,
             fecha_serv_desde, fecha_serv_hasta, moneda_id, moneda_ctz,
-            cancela_misma_moneda_ext='N',
+            cancela_misma_moneda_ext='N', caea=caea,
             condicion_iva_receptor_id=condicion_iva_receptor_id)
 
     def onClickbotonBorraArt(self):
@@ -1702,9 +1843,12 @@ class FacturaController(ControladorBase):
     def onCurrentIndexChanged(self):
         #self.ObtieneNumeroFactura()
         self.tipo_cpte = self.view.cboComprobante.text()
-        if str(self.view.cboComprobante.text()).find('credito'):
-            self.view.layoutCpbteRelacionado.lineEditNumero.setEnabled(True)
-            self.view.layoutCpbteRelacionado.lineEditPtoVta.setEnabled(True)
+        # Los datos del asociado solo importan en NC/ND: en una factura
+        # comun los campos se apagan para que no se carguen por error (antes
+        # el `find` los dejaba siempre prendidos).
+        es_nc_nd = lleva_asociado(self.tipo_cpte)
+        self.view.layoutCpbteRelacionado.lineEditNumero.setEnabled(es_nc_nd)
+        self.view.layoutCpbteRelacionado.lineEditPtoVta.setEnabled(es_nc_nd)
 
     def EstablecerOrden(self):
         self.view.validaCliente.proximoWidget = self.view.lineEditDomicilio

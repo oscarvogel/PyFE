@@ -1,12 +1,14 @@
 # coding=utf-8
 from PyQt5.QtCore import QSize, Qt
-from PyQt5.QtGui import QFontMetrics
+from PyQt5.QtGui import QFontMetrics, QIcon, QPixmap
 from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox,
-                              QGridLayout, QHBoxLayout, QHeaderView, QListWidget,
+                              QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+                              QListWidget,
                               QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from decimal import Decimal
 
+from libs import imagenes_articulos as fotos
 from libs.Botones import Boton, BotonCerrarFormulario, botonera_dialogo
 from libs.EntradaTexto import EntradaTexto
 from libs.Etiquetas import Etiqueta, EtiquetaTitulo
@@ -26,7 +28,18 @@ COL_CODIGO = 0
 COL_DETALLE = 1
 COL_BARRA = 2
 COL_PRECIO = 3
-CABECERAS_ARTICULOS = ["Código", "Detalle", "Cód. barras", "Precio al público"]
+COL_FOTO = 4
+CABECERAS_ARTICULOS = ["Código", "Detalle", "Cód. barras", "Precio al público",
+                       "Foto"]
+
+# La miniatura en el selector, en px. Mas grande obliga a filas mas altas y
+# la lista muestra menos productos; mas chica no se distingue nada.
+TAMANO_FOTO_SELECTOR = 48
+ALTO_FILA_CON_FOTO = 54
+
+# La foto de lo ultimo vendido, en px. Es confirmacion visual del escaneo,
+# no catalogo: con 140 px se distingue el producto sin agrandar la pantalla.
+TAMANO_FOTO_VENTA = 140
 
 # El ancho se mide contra el contenido (ver `_ancho_para_contenido`), asi que
 # estos dos son solo los topes: el piso para que no quede una ventana de
@@ -355,7 +368,7 @@ class VentaSimpleSeleccionArticuloDialog(Formulario):
         # ya se sabe (un codigo, un codigo de barras, un importe) y con Stretch
         # en la ultima el precio se comeria media ventana.
         cabecera = self.listaArticulos.horizontalHeader()
-        for columna in (COL_CODIGO, COL_BARRA, COL_PRECIO):
+        for columna in (COL_CODIGO, COL_BARRA, COL_PRECIO, COL_FOTO):
             cabecera.setSectionResizeMode(columna, QHeaderView.ResizeToContents)
         cabecera.setSectionResizeMode(COL_DETALLE, QHeaderView.Fixed)
         cabecera.setStretchLastSection(False)
@@ -451,10 +464,30 @@ class VentaSimpleSeleccionArticuloDialog(Formulario):
 
         for fila, articulo in enumerate(self.articulos):
             for columna in range(len(CABECERAS_ARTICULOS)):
-                celda = QTableWidgetItem(self._celda_texto(articulo, columna))
+                if columna == COL_FOTO:
+                    celda = self._celda_foto(articulo, fila)
+                else:
+                    celda = QTableWidgetItem(
+                        self._celda_texto(articulo, columna))
                 if columna == COL_PRECIO:
                     celda.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.listaArticulos.setItem(fila, columna, celda)
+
+    def _celda_foto(self, articulo, fila):
+        """La miniatura del producto, o una celda vacia si no tiene foto.
+
+        Solo las filas CON foto se hacen mas altas: si todas midieran 54 px
+        por una foto que casi ningun producto tiene, la lista mostraria
+        menos productos para nada.
+        """
+        ruta = fotos.ruta_de(articulo)
+        if not ruta:
+            return QTableWidgetItem("")
+        retrato = QPixmap(ruta).scaled(
+            TAMANO_FOTO_SELECTOR, TAMANO_FOTO_SELECTOR,
+            Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.listaArticulos.setRowHeight(fila, ALTO_FILA_CON_FOTO)
+        return QTableWidgetItem(QIcon(retrato), "")
 
     def _celda_texto(self, articulo, columna):
         if columna == COL_CODIGO:
@@ -463,6 +496,9 @@ class VentaSimpleSeleccionArticuloDialog(Formulario):
             return str(articulo.nombre or "")
         if columna == COL_BARRA:
             return str(articulo.codbarra or "")
+        if columna == COL_FOTO:
+            # La foto no se mide en texto: es un icono y lo mide Qt.
+            return ""
         return self._precio_texto(articulo)
 
     def _precio_texto(self, articulo):
@@ -621,7 +657,7 @@ class VentaSimpleView(Formulario):
 
         self.agrupaArticulo = Agrupacion(titulo="Agregar producto")
         self.layoutArticulo = QGridLayout()
-        self.textArticulo = EntradaTexto(placeholderText="Código, nombre o código de barras")
+        self.textArticulo = EntradaTexto(placeholderText="Código, nombre o barras (2* = cantidad)")
         self.textCantidad = EntradaTexto(placeholderText="Cantidad")
         self.textCantidad.setText("1")
         self.btnAgregar = Boton(texto="Agregar", imagen=icono('nuevo'), tamanio=QSize(16, 16), autodefault=False)
@@ -658,7 +694,25 @@ class VentaSimpleView(Formulario):
         self.gridVenta.enabled = True
         self.gridVenta.columnasHabilitadas = [0, 1, 2, 4, 5]
         self.gridVenta.textoVacio = "Todavía no hay productos en la venta.\nBuscá uno arriba y presioná Agregar."
-        self.layoutPpal.addWidget(self.gridVenta)
+        # La foto al lado de la grilla y no en otro lado: sigue a la fila
+        # elegida, asi que con la pistola se escanea y se ve si vino el
+        # producto correcto sin leer el renglon. Sin foto no muestra nada,
+        # para no hacer ruido por cada servicio que se vende.
+        filaVenta = QHBoxLayout()
+        filaVenta.addWidget(self.gridVenta, 1)
+        panelFoto = QVBoxLayout()
+        self.lblFoto = QLabel()
+        self.lblFoto.setObjectName("fotoProducto")
+        self.lblFoto.setFixedSize(TAMANO_FOTO_VENTA, TAMANO_FOTO_VENTA)
+        self.lblFoto.setAlignment(Qt.AlignCenter)
+        panelFoto.addWidget(self.lblFoto)
+        self.lblNombreFoto = Etiqueta(texto="")
+        self.lblNombreFoto.setWordWrap(True)
+        self.lblNombreFoto.setMaximumWidth(TAMANO_FOTO_VENTA)
+        panelFoto.addWidget(self.lblNombreFoto)
+        panelFoto.addStretch(1)
+        filaVenta.addLayout(panelFoto)
+        self.layoutPpal.addLayout(filaVenta)
 
         self.layoutTotales = QHBoxLayout()
         self.cboFormaPago = ComboFormapago()
@@ -717,3 +771,22 @@ class VentaSimpleView(Formulario):
         self.layoutBotones.addWidget(self.btnBorrar)
         self.layoutBotones.addWidget(self.btnCerrar)
         self.layoutPpal.addLayout(self.layoutBotones)
+
+    def mostrar_foto(self, articulo):
+        """La foto del articulo en el panel, o nada si no tiene.
+
+        Nada y no un cartel: la mitad de las ventas son servicios sin foto,
+        y un "Sin foto" fijo al lado de cada renglón es ruido que se deja
+        de mirar, igual que el aviso que sale siempre.
+        """
+        ruta = fotos.ruta_de(articulo) if articulo is not None else None
+        if ruta:
+            retrato = QPixmap(ruta).scaled(
+                TAMANO_FOTO_VENTA, TAMANO_FOTO_VENTA,
+                Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.lblFoto.setPixmap(retrato)
+            self.lblNombreFoto.setText(str(
+                getattr(articulo, "nombre", "") or ""))
+        else:
+            self.lblFoto.setPixmap(QPixmap())
+            self.lblNombreFoto.setText("")

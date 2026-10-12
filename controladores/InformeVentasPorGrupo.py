@@ -86,12 +86,17 @@ class InformeVentasPorGrupoController(ControladorBase):
         for d in det:
             worksheet.write(fila, 1, d.idarticulo.grupo.nombre)
             if LeerIni(clave='cat_iva', key='WSFEv1') == Constantes.CODIGO_RI:
-                worksheet.write(fila, 2, d.precio + d.montoiva, d.montodgr)
-                worksheet.write(fila, 3, d.idarticulo.grupo.impuesto.porcentaje)
+                # Los tres sumandos, no el tercero como formato: pasar un
+                # Decimal como cuarto argumento lo tomaba como formato de
+                # celda y el DGR se perdia (o reventaba).
+                worksheet.write(fila, 2,
+                                (d.precio or 0) + (d.montoiva or 0)
+                                + (d.montodgr or 0))
             else:
                 worksheet.write(fila, 2, d.precio)
-                worksheet.write(fila, 3, d.idarticulo.grupo.impuesto.porcentaje)
-                fila += 1
+            worksheet.write(fila, 3, d.idarticulo.grupo.impuesto.porcentaje)
+            # Afuera del `else`: en RI la fila se pisaba con la siguiente.
+            fila += 1
         workbook.close()
         self.view.avance.setVisible(False)
         if mostrar:

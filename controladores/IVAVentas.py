@@ -124,7 +124,7 @@ class IVAVentasController(ControladorBase):
                 worksheet.write(fila, 8, op_exentas)
                 worksheet.write(fila, 13, totprod)
                 worksheet.write(fila, 14, totserv)
-                worksheet.write(fila, 15, '=sum(G{}:J{})'.format(fila+1, fila+1))
+                worksheet.write(fila, 15, '=sum(G{}:K{})'.format(fila+1, fila+1))
                 fila += 1
         worksheet.write(fila, 6, '=sum(G{}:G{})'.format(2, fila))
         worksheet.write(fila, 7, '=sum(H{}:H{})'.format(2, fila))
