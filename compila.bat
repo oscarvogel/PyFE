@@ -44,9 +44,9 @@ REM mano: la lista anterior se habia quedado corta y el instalador deliveraba
 REM una app sin poder facturar en papel. Se copian enteras y sin /B para que
 REM la fecha de los archivos no varies en cada build.
 if not exist dist\plantillas mkdir dist\plantillas
-xcopy /E /I /Y /D plantillas\*.csv dist\plantillas\ >nul
-xcopy /E /I /Y /D plantillas\*.png dist\plantillas\ >nul
-xcopy /E /I /Y /D plantillas\*.html dist\plantillas\ >nul
+xcopy /E /I /Y plantillas\*.csv dist\plantillas\ >nul
+xcopy /E /I /Y plantillas\*.png dist\plantillas\ >nul
+xcopy /E /I /Y plantillas\*.html dist\plantillas\ >nul
 REM El logo de la marca va aparte porque tiene su propia carpeta en imagenes.
 if not exist dist\plantillas\factura-fondo-vogel-ejemplo.png copy /Y plantillas\factura-fondo-vogel-ejemplo.png dist\plantillas\ >nul
 if not exist dist\plantillas\logo-vogel-ejemplo.png copy /Y plantillas\logo-vogel-ejemplo.png dist\plantillas\ >nul
