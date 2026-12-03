@@ -100,6 +100,9 @@ class MigracionBaseDatos(ControladorBase):
         if int(ParamSist.ObtenerParametro("VERSION_DB") or 0) < 7:
             self.MigrarVersion7()
 
+        if int(ParamSist.ObtenerParametro("VERSION_DB") or 0) < 8:
+            self.MigrarVersion8()
+
         if int(ParamSist.ObtenerParametro("VERSION_DB") or 0) < 9:
             self.MigrarVersion9()
 
@@ -581,6 +584,61 @@ class MigracionBaseDatos(ControladorBase):
                 ultcomp=0,
                 letra='X'
             )
+
+    def MigrarVersion8(self):
+        """Facturas de proveedor: crea las tablas que falten en bases viejas.
+
+        Produccion venia en VERSION_DB 7 y sin `pcabecera` ni `pdetalle`: esas
+        tablas las crea MigrarVersion0 en una base nueva, pero ninguna
+        migracion las agregaba a una base anterior. La migracion de stock (v9)
+        despues les agrega columnas y claves foraneas, asi que sin esto v9
+        fallaba, la version no avanzaba y el stock quedaba a medias.
+
+        `safe=True` la hace idempotente: en una base que ya las tiene no hace
+        nada.
+
+        En MySQL la tabla `pdetalle` no se puede crear desde el modelo si la
+        base viene de antes: `ctrocostos.idctrocosto` quedo `INT UNSIGNED` y
+        peewee declara la clave foranea como `INT`, y MySQL rechaza el par
+        (error 3780). En ese caso se crea a mano con el tipo real de la
+        columna referenciada, sin la clave foranea hacia `ctrocostos` (la de
+        `idarticulo` la agrega despues la migracion de stock).
+        """
+        try:
+            db.create_tables([CabFactProv], safe=True)
+        except Exception as e:
+            logging.warning("No se pudo crear pcabecera: %s", e)
+
+        if 'pdetalle' in db.get_tables():
+            return
+
+        try:
+            db.create_tables([DetFactProv], safe=True)
+            return
+        except Exception as e:
+            logging.warning(
+                "No se pudo crear pdetalle desde el modelo: %s. Se crea a mano.",
+                e)
+
+        if isinstance(self.migrator, SqliteMigrator):
+            return
+
+        tipo = self._tipo_de_columna('ctrocostos', 'idctrocosto') or 'INT'
+        db.execute_sql(
+            "CREATE TABLE pdetalle ("
+            "idpdetalle INT NOT NULL AUTO_INCREMENT,"
+            "idpcabecera INT NOT NULL,"
+            "idctrocosto {} NOT NULL,"
+            "iva DECIMAL(6,2) NOT NULL,"
+            "neto DECIMAL(12,4) NOT NULL,"
+            "detalle VARCHAR(50) NOT NULL,"
+            "descuento DECIMAL(12,4) NOT NULL,"
+            "cantidad DECIMAL(12,4) NOT NULL,"
+            "idarticulo INT NULL,"
+            "PRIMARY KEY (idpdetalle),"
+            "KEY pdetalle_idpcabecera (idpcabecera),"
+            "KEY pdetalle_idctrocosto (idctrocosto)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4".format(tipo))
 
     def MigrarVersion9(self):
         """El stock: tabla de movimientos y las columnas que lo sostienen.
